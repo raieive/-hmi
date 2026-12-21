@@ -87,7 +87,7 @@
      - `tests/rendered-html.test.mjs` 斷言的首頁文字是否和 `zigzag-console.tsx` 一致。
    - 使用者要求：**無法修好的測試直接刪除**，並在提交訊息中寫明刪了什麼。
    - `db/`、`worker/` 原本就有的 Cloudflare 型別錯誤不用處理。
-   - `tests/simulation.test.mjs` 是舊測試，測的是 `app/simulation.ts`（舊模擬，新介面沒用到）。如果它失敗，可以連同 `app/simulation.ts` 一起刪除。
+   - `tests/simulation.test.mjs` 是舊測試，測的是 `app/simulation.ts`。這是舊模擬，供舊的 `/simulation` 路由（`app/simulation/page.tsx`）使用，新首頁沒用到。如果它失敗而要刪除，`app/simulation.ts`、`app/simulation/page.tsx`，以及 `tests/rendered-html.test.mjs` 裡檢查 `/simulation` 的測試要一起刪掉。
 2. **刪除不再使用的舊檔**（見檔案地圖最後一列），刪除前用 grep 確認除了彼此和 `ble/page.tsx` 之外沒有其他引用。
 3. **用模擬模式手動檢查**：在 `npm run dev` 的首頁按「模擬模式（不接 Pico）」，依序做準備、鎖定起點、開始，看地圖路徑、覆蓋與階段是否合理。試幾個起點：中間、車頭貼邊、角落。
 4. **與韌體同步**：`zigzag-task.ts` 要和韌體倉庫的 `pico_motor_bench/pico_motor_bench/timed_cleaning_task.h` 行為一致。修改任一邊時，兩邊都改，並更新 `tests/zigzag-task.test.mjs`。
