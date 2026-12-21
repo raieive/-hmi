@@ -1,0 +1,170 @@
+// ToF＋時間 Z 字任務：韌體 timed_cleaning_task.h 的 TypeScript 版本，行為須與 C++ 一致。
+// 模擬模式（demo-link.ts）與測試（tests/zigzag-task.test.mjs）共用。此檔不 import 其他模組，可直接用 node --test 載入。
+
+export const triggerMm = 120, settleMs = 240, straightLimitMs = 180000, cycleMs = 40;
+export type Motion = "stop" | "forward" | "right" | "left";
+export const phaseCode = {
+  idle: 0, straight: 1, right: 2, checkRight: 3, left: 4, checkLeft: 5, blocked: 6, complete: 7, fault: 8,
+  shift: 9, secondRight: 10, secondLeft: 11, checkSecond: 12, around: 13, checkAround: 14, transit: 15,
+} as const;
+export type SimPhase = keyof typeof phaseCode;
+type Purpose = "first" | "tryOpposite" | "second" | "reverse" | "enterRow" | "startSearch";
+
+// timed_cleaning_task.h 的 TypeScript 版本（行為須與 C++ 一致，測試也用它驗證 Z 字流程）。
+export class TimedTask {
+  config = { segmentMs: 0, turn90Ms: 1000, shiftMs: 1000 };
+  phase: SimPhase = "idle";
+  planned = 0;
+  completed = 0;
+  sweep = 0;
+  private purpose: Purpose = "first";
+  private directionKnown = false;
+  private turnRight = true;
+  private searchRight = true;
+  private searchQuarters = 0;
+  private since = 0;
+  private movingSince = 0;
+
+  valid() { return this.config.turn90Ms > 0 && this.config.shiftMs > 0; }
+
+  // 出發時前方 ≤ 120 mm（起點貼著邊框）：先原地轉向淨空的方向，再開始直行。
+  start(lanes: number, now: number, front = 0, back = 0, left = 0, right = 0) {
+    if (!this.valid() || lanes < 1 || lanes > 64) return false;
+    this.completed = 0;
+    this.sweep = 0;
+    this.purpose = "first";
+    this.directionKnown = false;
+    this.turnRight = true;
+    this.planned = lanes;
+    if (!front || front > triggerMm) {
+      this.enter("straight", now);
+    } else if (back > triggerMm) {
+      this.searchRight = true;
+      this.searchQuarters = 2;
+      this.turn("around", "startSearch", now);
+    } else if (left && right && (left > triggerMm || right > triggerMm)) {
+      this.searchRight = right >= left;
+      this.searchQuarters = 1;
+      this.turn(this.searchRight ? "right" : "left", "startSearch", now);
+    } else {
+      this.searchRight = true;
+      this.searchQuarters = 1;
+      this.turn("right", "startSearch", now);
+    }
+    return true;
+  }
+
+  private enter(next: SimPhase, now: number) {
+    if (next === "straight") this.movingSince = now;
+    this.phase = next;
+    this.since = now;
+  }
+
+  private turn(next: SimPhase, purpose: Purpose, now: number) {
+    this.purpose = purpose;
+    this.enter(next, now);
+  }
+
+  step(now: number, front: number, left: number, right: number, stopped: boolean): Motion {
+    const elapsed = now - this.since;
+    const c = this.config;
+    switch (this.phase) {
+      case "straight": {
+        if (!front || elapsed >= straightLimitMs) break;
+        const laneEnd = front <= triggerMm || (c.segmentMs > 0 && elapsed >= c.segmentMs);
+        if (!laneEnd) return "forward";
+        this.completed++;
+        if (this.completed >= this.planned) {
+          this.enter("complete", now);
+          return "stop";
+        }
+        if (!this.directionKnown && left && right) {
+          if (left <= triggerMm && right <= triggerMm) { this.enter("blocked", now); return "stop"; }
+          this.turnRight = right >= left;
+        }
+        this.turn(this.turnRight ? "right" : "left", "first", now);
+        return "stop";
+      }
+      case "right": case "left": case "secondRight": case "secondLeft": case "around": {
+        const duration = this.phase === "around" ? 2 * c.turn90Ms : c.turn90Ms;
+        if (elapsed >= duration) {
+          this.enter(this.phase === "right" ? "checkRight" : this.phase === "left" ? "checkLeft" :
+            this.phase === "around" ? "checkAround" : "checkSecond", now);
+          return "stop";
+        }
+        return this.phase === "left" || this.phase === "secondLeft" ? "left" : "right";
+      }
+      case "checkRight": case "checkLeft": case "checkSecond": case "checkAround":
+        if (elapsed < settleMs) return "stop";
+        if (!stopped || !front) break;
+        this.decide(front > triggerMm, now);
+        return "stop";
+      case "shift":
+        if (!front) break;
+        if (front <= triggerMm || elapsed >= c.shiftMs) {
+          this.turn(this.turnRight ? "secondRight" : "secondLeft", "second", now);
+          return "stop";
+        }
+        return "forward";
+      case "transit":
+        if (!front || elapsed >= straightLimitMs) break;
+        if (front > triggerMm) return "forward";
+        this.startSecondSweep(now);
+        return "stop";
+      default:
+        return "stop";
+    }
+    this.phase = "fault";
+    return "stop";
+  }
+
+  private decide(clear: boolean, now: number) {
+    switch (this.purpose) {
+      case "first":
+        if (clear) { this.directionKnown = true; this.enter("shift", now); }
+        else if (!this.directionKnown) { this.turnRight = !this.turnRight; this.turn("around", "tryOpposite", now); }
+        else if (this.sweep === 0) this.turn("around", "reverse", now);
+        else this.enter("complete", now);
+        break;
+      case "tryOpposite":
+        if (clear) { this.directionKnown = true; this.enter("shift", now); }
+        else this.enter("blocked", now);
+        break;
+      case "second":
+        this.turnRight = !this.turnRight;
+        this.enter(clear ? "straight" : "blocked", now);
+        break;
+      case "reverse":
+        this.enter(clear ? "transit" : "complete", now);
+        break;
+      case "enterRow":
+        this.enter(clear ? "straight" : "blocked", now);
+        break;
+      case "startSearch":
+        if (clear) this.enter("straight", now);
+        else if (this.searchQuarters < 3) {
+          this.searchQuarters++;
+          this.turn(this.searchRight ? "right" : "left", "startSearch", now);
+        } else this.enter("blocked", now);
+        break;
+    }
+  }
+
+  // 回程到另一端邊緣：轉入該行開始第二趟，一路清到邊緣為止（不計算行數）。
+  private startSecondSweep(now: number) {
+    this.sweep = 1;
+    this.turnRight = !this.turnRight;
+    this.turn(this.turnRight ? "secondRight" : "secondLeft", "enterRow", now);
+  }
+
+  resume(now: number, front: number, stopped: boolean) {
+    if (this.phase !== "blocked" || !front || front <= triggerMm || !stopped) return false;
+    this.enter("straight", now);
+    return true;
+  }
+
+  spray(now: number) {
+    if (this.phase !== "straight" || now < this.movingSince + 1000) return false;
+    return (now - this.movingSince - 1000) % 4000 < 2000;
+  }
+}

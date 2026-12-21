@@ -10,11 +10,11 @@ export async function generateMetadata(): Promise<Metadata> {
 
   return {
     title: "水洗黑板清潔機器人｜HMI 控制中心",
-    description: "水洗黑板清潔機器人的即時監控、手動遙控、自動清潔與安全警報介面。",
+    description: "水洗黑板清潔機器人的單頁操作台，模擬定位、清潔進度、剩餘水量與急停。",
     icons: { icon: "/favicon.svg", shortcut: "/favicon.svg" },
     openGraph: {
       title: "水洗黑板清潔機器人｜HMI 控制中心",
-      description: "即時監控機器人位置、電量、水量，並切換自動清潔與手動遙控模式。",
+      description: "模擬黑板定位、全板清潔和急停操作。",
       images: [{ url: imageUrl, width: 1672, height: 936, alt: "水洗黑板清潔機器人 HMI 控制中心" }],
       type: "website",
     },

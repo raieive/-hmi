@@ -1,0 +1,282 @@
+"use client";
+
+// 實機控制台（ToF＋時間 Z 字模式）。
+import { useRef, useState } from "react";
+import { importControlKey, openSession, operations, requestCleaner, stopReasons, tofDirections } from "./auto-ble-client";
+import BoardMap from "./board-map";
+import { createDemoPico, type DemoPico } from "./demo-link";
+import { DriveSettingsPanel, GeometryPanel } from "./drive-settings";
+import FrontTrace from "./front-trace";
+import { useSettingsStore } from "./settings-store";
+import {
+  batteryState, flowSteps, formatDuration, formatMm, frontClear, lanesArg, missionSteps, phaseInfo,
+  picoValues, resumeBlockers, settingsDiff, sprayEstimate, startBlockers, startHints, triggerMm,
+} from "./timed-logic";
+import { useCleanerBle, type LinkInfo } from "./use-cleaner-ble";
+
+const linkLabels: Record<LinkInfo["state"], string> = {
+  idle: "未連線", connecting: "連線中…", connected: "已連線", reconnecting: "自動重連中",
+  paused: "暫停（分頁在背景）", lost: "連線中斷",
+};
+const addressLabels: Record<string, string> = {
+  defaultActive: "四條 XSHUT 拉低後，預設位址 0x29 仍有回應（匯流排可能被壓住）。",
+  assignedActive: "開啟前方 ToF 之前，目標位址 0x30 已有回應。",
+  noIdReply: "已開啟 GP13，但 0x29 未回覆識別碼。請確認前方 ToF 的供電與 SDA／SCL。",
+  unexpectedId: "0x29 有回覆，但晶片識別碼不符。",
+  addressWrite: "寫入新位址 0x30 失敗。", addressReadback: "新位址驗證未通過。", finalReadback: "新位址最後複查未通過。",
+};
+
+export default function ZigzagConsole() {
+  const [store, save] = useSettingsStore();
+  const ble = useCleanerBle(store.geometry, store.startHeading);
+  const { status, calibration, link, track, clock } = ble;
+  const [key, setKey] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [demoSpeed, setDemoSpeed] = useState(4);
+  const demo = useRef<DemoPico | null>(null);
+
+  const settings = store.profiles[store.surface];
+  const zigzag = !!calibration?.zigzag;
+  const pico = calibration?.zigzag ? { dutyPercent: calibration.dutyPercent, turn90Ms: calibration.turn90Ms,
+    shiftMs: calibration.shiftMs, segmentMs: calibration.segmentMs } : null;
+  const written = !!pico && settingsDiff(settings, pico).length === 0;
+  const online = status !== undefined && link.state === "connected";
+  const sure = confirmed && online;
+  const idle = online && !ble.busy && !status.busy && !status.active;
+  const mission = {
+    zigzagFirmware: zigzag, estop: !!status?.estop, active: !!status?.active, busy: ble.busy || !!status?.busy,
+    driving: !!calibration?.driving, calibrated: !!status?.calibrated, written, confirmed: sure,
+    prepared: !!status?.prepared, origin: !!status?.origin, stopAck: !!status?.stopAck, frontMm: status?.frontMm ?? 0,
+  };
+  const blockers = startBlockers(mission);
+  const steps = missionSteps(mission);
+  const resumeWhy = status ? resumeBlockers(status) : [];
+  const phase = status?.phase ?? "idle";
+  const info = status?.estop ? { label: "急停鎖定", tone: "danger" as const } : phaseInfo[phase];
+  const spraying = sprayEstimate(phase, clock.straightSince, clock.now);
+  const battery = calibration ? batteryState(calibration.batteryValid, calibration.batteryMv) : null;
+  const elapsed = clock.activeSince !== null ? formatDuration(clock.now - clock.activeSince) : null;
+  const front = status?.frontMm ?? 0;
+  const clear = frontClear(front);
+
+  async function connectReal() {
+    const hex = key.trim();
+    if (!/^[0-9a-f]{64}$/i.test(hex)) {
+      ble.note("請輸入 64 碼 BLE 操控金鑰", "warn");
+      return;
+    }
+    try {
+      const device = await requestCleaner();  // 需要使用者點擊，先選裝置。
+      const cryptoKey = await importControlKey(hex);
+      setKey("");
+      await ble.connect((lost) => openSession(device, cryptoKey, lost), false);
+    } catch (error) {
+      ble.note(error instanceof Error ? error.message : "Pico 藍牙連線失敗", "warn");
+    }
+  }
+
+  function connectDemo() {
+    if (!demo.current) demo.current = createDemoPico({ geometry: store.geometry, startHeading: store.startHeading });
+    demo.current.setSpeed(demoSpeed);
+    demo.current.setGeometry(store.geometry);
+    const sim = demo.current;
+    void ble.connect((lost) => sim.open(lost), true);
+  }
+
+  const stop = () => void ble.issue(operations.stop, 1, "停止清洗");
+  const estop = () => void ble.issue(operations.estop, 1, "緊急停止");
+  const showConsole = link.state !== "idle" && link.state !== "connecting";
+
+  return <main className="shell zz">
+    <header className="topbar">
+      <div>
+        <p className="product">水洗黑板清潔機器人・ToF＋時間 Z 字模式</p>
+        <h1>實機控制台</h1>
+      </div>
+      <div className="zz-top-right">
+        <span className={`zz-link-pill ${link.state}`} role="status" aria-live="polite">
+          <span className="dot" />{linkLabels[link.state]}{link.demo && link.state !== "idle" ? "（模擬）" : ""}
+        </span>
+        <nav className="pico-links" aria-label="其他工具">
+          <a className="view-link" href="/pico/ble">硬體診斷</a>
+          <a className="view-link" href="/pico">USB 台架</a>
+        </nav>
+      </div>
+    </header>
+
+    {!showConsole && <section className="card zz-connect" aria-labelledby="zz-connect-title">
+      <h2 id="zz-connect-title">連線到 Pico</h2>
+      <p>請用本機 Chrome 開啟（http://127.0.0.1:3002/），並燒錄 ToF＋時間 Z 字模式韌體。金鑰只保存在這個分頁的記憶體，用於斷線後自動重連。</p>
+      <div className="zz-row">
+        <label className="zz-field grow"><span>BLE 操控金鑰（64 碼）</span>
+          <input type="password" value={key} autoComplete="off" spellCheck={false} disabled={ble.busy}
+            onChange={(e) => setKey(e.currentTarget.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") void connectReal(); }} />
+        </label>
+        <button type="button" className="primary" disabled={ble.busy} onClick={() => void connectReal()}>連線到 Pico</button>
+      </div>
+      <div className="zz-row zz-demo-row">
+        <button type="button" disabled={ble.busy} onClick={connectDemo}>模擬模式（不接 Pico）</button>
+        <span className="zz-note">用虛擬黑板跑完整流程，可先看介面與 Z 字路徑。</span>
+      </div>
+      {ble.message && <p role="status">{ble.message}</p>}
+    </section>}
+
+    {showConsole && <>
+      <section className={`zz-safety ${info.tone}`} aria-label="安全操作">
+        <div className="zz-safety-state">
+          <span className="zz-phase-label">{online ? info.label : linkLabels[link.state]}</span>
+          <span className="zz-safety-sub">{online ? (elapsed ? `任務 ${elapsed}` : status.prepared ? "感測器已準備" : "感測器未準備")
+            : "斷線期間 Pico 會自動停車"}</span>
+        </div>
+        <div className="zz-safety-actions">
+          {status?.phase === "blocked" && status.active &&
+            <button type="button" className="primary" disabled={ble.busy || resumeWhy.length > 0}
+              title={resumeWhy.join("；")} onClick={() => void ble.issue(operations.resume, 1, "繼續")}>繼續</button>}
+          {status?.estop && <button type="button" disabled={!online || ble.busy || status.active}
+            onClick={() => void ble.issue(operations.reset, 1, "解除急停")}>解除急停</button>}
+          <button type="button" disabled={!online} onClick={stop}><span className="stop-square" />停止清洗</button>
+          <button type="button" className="emergency" disabled={!online} onClick={estop}>緊急停止</button>
+        </div>
+      </section>
+
+      {calibration !== undefined && !zigzag && online && <p className="notice danger" role="alert">
+        這台 Pico 不是 ToF＋時間 Z 字模式韌體（{calibration?.timed ? "舊版右轉／左轉 180° 時間模式" : "沒有時間模式"}）。
+        仍可停止與急停；請重新建置並燒錄含 Z 字任務的韌體後再操作。</p>}
+
+      <div className="zz-layout">
+        <div className="zz-main">
+          <section className="zz-stats" aria-label="即時狀態">
+            <div><h2>前方距離</h2>
+              <p className={`zz-stat ${clear === false ? "danger" : ""}`}>{online && status.prepared ? formatMm(front) : "—"}</p>
+              <p className="zz-stat-sub">{clear === false ? `≤ ${triggerMm / 10} cm，到邊` : `到邊門檻 ${triggerMm / 10} cm`}</p></div>
+            <div><h2>完成行數</h2>
+              <p className="zz-stat">{online ? status.segments : "—"}<small>{online && status.plannedSegments ? ` / 上限 ${status.plannedSegments}` : ""}</small></p>
+              <p className="zz-stat-sub">第 {track?.sweep ?? 1} 趟{track?.sweep === 2 ? "（另一側）" : ""}</p></div>
+            <div><h2>已清洗面積</h2>
+              <p className="zz-stat">{track ? `${Math.round(track.coverage * 100)}%` : "—"}</p>
+              <p className="zz-stat-sub">依 ToF 位置估算</p></div>
+            <div><h2>水泵</h2>
+              <p className="zz-stat">{online && status.active ? (spraying ? "噴水中" : "關") : "關"}</p>
+              <p className="zz-stat-sub">依時序推算</p></div>
+            <div><h2>電池</h2>
+              <p className={`zz-stat ${battery?.tone === "warn" ? "warn" : ""}`}>{battery?.label ?? "—"}</p>
+              <p className="zz-stat-sub">{status?.active ? "行駛中不更新" : "8.0～17.5 V"}</p></div>
+          </section>
+
+          <section className="card zz-card" aria-labelledby="zz-map-title">
+            <div className="zz-card-head">
+              <h2 id="zz-map-title">黑板位置與清洗紀錄</h2>
+              <button type="button" onClick={ble.clearTrack}>清除紀錄</button>
+            </div>
+            <BoardMap geometry={store.geometry} track={track} tofMm={status?.tofMm ?? []} tofMask={status?.tofMask ?? 0} live={online} />
+            {online && status.prepared && <p className="zz-note">
+              啟用的 ToF：{tofDirections.filter((_, i) => status.tofMask & (1 << i)).join("、") || "無"}
+              {status.tofMask !== 15 && "。未啟用的方向不參與定位（前方以外的 ToF 失敗不影響行駛）。"}</p>}
+          </section>
+
+          <section className="card zz-card" aria-labelledby="zz-flow-title">
+            <h2 id="zz-flow-title">Z 字流程</h2>
+            <ol className="zz-flow">
+              {flowSteps.map((step) => <li key={step.key}
+                className={(step.phases as readonly string[]).includes(phase) && status?.active ? "on" : ""}>{step.label}</li>)}
+            </ol>
+            <p className="zz-note">到邊（前方 ≤ {triggerMm / 10} cm）→ 轉 90° → 換行 {store.geometry.shiftMm / 10} cm → 同方向再轉 90° → 往回清；
+              下一次到邊改向另一側轉。一側清到底後掉頭沿邊回程，再清出發點另一側，不重複走已清區域。</p>
+          </section>
+
+          <section className="card zz-card" aria-labelledby="zz-mission-title">
+            <h2 id="zz-mission-title">開始清洗</h2>
+            <ol className="zz-steps">
+              {steps.map((s, i) => <li key={s.key} className={s.state}><span className="zz-step-no">{s.state === "done" ? "✓" : i + 1}</span>{s.label}</li>)}
+            </ol>
+            <label className="zz-check"><input type="checkbox" checked={sure} disabled={!idle}
+              onChange={(e) => setConfirmed(e.currentTarget.checked)} />
+              安全繩已固定、下方淨空、機身已放在黑板上且水已補滿</label>
+            <div className="zz-row">
+              <button type="button" disabled={!idle || !sure || status.estop || !zigzag}
+                onClick={() => void ble.issue(operations.prepare, 1, "準備感測器")}>準備</button>
+              <button type="button" disabled={!idle || !sure || status.estop || !status.prepared}
+                onClick={() => void ble.issue(operations.lockOrigin, 1, "鎖定起點")}>鎖定起點</button>
+              <button type="button" className="primary" disabled={blockers.length > 0}
+                onClick={() => void ble.issue(operations.startSegments, lanesArg(settings), "開始清洗")}>開始清洗</button>
+            </div>
+            {online && !status.active && blockers.length > 0 && <p className="zz-note">還不能開始：{blockers[0]}</p>}
+            {online && !status.active && status.prepared && startHints(status.tofMm, status.tofMask).map((hint) =>
+              <p key={hint} className="zz-note warn">{hint}</p>)}
+            {online && status.tofErrorIndex > 0 && <p className="notice danger" role="alert">
+              前方 ToF 準備失敗：{status.diagnostic === "address" ? addressLabels[status.addressDetail] ?? "位址檢查未通過。" : "初始化失敗。"}
+              請檢查 GP13 ToF 的供電、SDA／SCL 與 XSHUT 後再按「準備」。</p>}
+            {calibration?.stopReason ? <p className="zz-note">上次停止原因：<b>{stopReasons[calibration.stopReason] ?? `代碼 ${calibration.stopReason}`}</b></p> : null}
+          </section>
+
+          <section className="card zz-card" aria-labelledby="zz-trace-title">
+            <h2 id="zz-trace-title">前方 ToF 走勢</h2>
+            <FrontTrace samples={ble.history} now={clock.now} />
+          </section>
+        </div>
+
+        <aside className="zz-side">
+          <section className="card zz-card" aria-labelledby="zz-link-title">
+            <div className="zz-card-head">
+              <h2 id="zz-link-title">藍牙連線</h2>
+              <span className={`zz-chip ${link.state === "connected" ? "ok" : link.state === "lost" ? "danger" : "warn"}`}>{linkLabels[link.state]}</span>
+            </div>
+            <dl className="zz-kv">
+              <div><dt>裝置</dt><dd>{link.deviceName || "—"}</dd></div>
+              <div><dt>回應時間</dt><dd>{link.rttMs !== null && online ? `${link.rttMs} ms` : "—"}</dd></div>
+              <div><dt>上次更新</dt><dd>{link.lastOkAt !== null ? `${((clock.now - link.lastOkAt) / 1000).toFixed(1)} 秒前` : "—"}</dd></div>
+              <div><dt>已連線</dt><dd>{link.connectedAt !== null ? formatDuration(clock.now - link.connectedAt) : "—"}</dd></div>
+              <div><dt>斷線次數</dt><dd>{link.drops}</dd></div>
+              <div><dt>自動重連成功</dt><dd>{link.reconnects}</dd></div>
+            </dl>
+            {link.state === "reconnecting" && <p role="status">第 {link.attempt} 次重連
+              {link.nextRetryAt !== null && link.nextRetryAt > clock.now ? `，${Math.ceil((link.nextRetryAt - clock.now) / 1000)} 秒後嘗試` : "中…"}</p>}
+            <label className="zz-check"><input type="checkbox" checked={ble.autoReconnect}
+              onChange={(e) => ble.setAutoReconnect(e.currentTarget.checked)} /> 斷線後自動重連（只恢復監看，不會自動行駛）</label>
+            <div className="zz-row">
+              {(link.state === "lost" || link.state === "reconnecting" || link.state === "paused") &&
+                <button type="button" className="primary" onClick={ble.retryNow}>立即重連</button>}
+              <button type="button" onClick={() => ble.disconnect()}>中斷連線</button>
+            </div>
+            {link.demo && <div className="zz-demo">
+              <h3>模擬控制</h3>
+              <div className="zz-row">
+                <label className="zz-field"><span>模擬速度</span>
+                  <select value={demoSpeed} onChange={(e) => { const v = Number(e.target.value); setDemoSpeed(v); demo.current?.setSpeed(v); }}>
+                    <option value={1}>1×（實際）</option><option value={4}>4×</option><option value={10}>10×</option>
+                  </select>
+                </label>
+                <button type="button" disabled={!online} onClick={() => demo.current?.drop()}>模擬藍牙斷線</button>
+                <button type="button" disabled={!online || status.active} onClick={() => {
+                  const g = store.geometry;
+                  demo.current?.place(g.robotW + Math.random() * (g.boardW - 2 * g.robotW),
+                    g.robotW + Math.random() * (g.boardH - 2 * g.robotW), store.startHeading);
+                }}>隨機放置機身</button>
+              </div>
+            </div>}
+          </section>
+
+          <DriveSettingsPanel store={store} save={save} calibration={calibration} issue={ble.issue}
+            canAct={idle && !status.estop && zigzag} />
+          <GeometryPanel store={store} save={save} track={track} locked={!!status?.active} />
+
+          <section className="card zz-card" aria-labelledby="zz-log-title">
+            <div className="zz-card-head">
+              <h2 id="zz-log-title">事件紀錄</h2>
+              <button type="button" disabled={!ble.log.length} onClick={() => void navigator.clipboard?.writeText(
+                ble.log.map((e) => `${e.at} ${e.text}`).reverse().join("\n"))}>複製</button>
+            </div>
+            <ol className="zz-log">
+              {ble.log.slice(0, 40).map((e) => <li key={e.id} className={e.tone}><time>{e.at}</time>{e.text}</li>)}
+              {!ble.log.length && <li>尚無紀錄</li>}
+            </ol>
+          </section>
+          <p className="zz-note">設定值：出力 {picoValues(settings).dutyPercent}%、轉 90° {picoValues(settings).turn90Ms} ms、
+            換行 {picoValues(settings).shiftMs} ms（{store.geometry.shiftMm / 10} cm）。</p>
+        </aside>
+      </div>
+      {ble.message && <p className="zz-toast" role="status">{ble.message}</p>}
+    </>}
+  </main>;
+}
