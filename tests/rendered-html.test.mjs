@@ -20,6 +20,8 @@ test("home shows the zigzag console's connect step before any Pico is linked", a
   assert.match(html, /ToF＋時間 Z 字模式/);
   assert.match(html, /連線到 Pico/);
   assert.match(html, /模擬模式（不接 Pico）/);
+  assert.match(html, /選取配對檔/);
+  assert.doesNotMatch(html, /type="password"|64 碼/);
   assert.match(html, /未連線/);
   // 未連線前不顯示任何行駛指令。
   assert.doesNotMatch(html, /開始清洗<\/button>|鎖定起點<\/button>|估計剩餘水量|開始全板清潔/);

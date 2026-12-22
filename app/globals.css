@@ -121,6 +121,36 @@ summary { cursor: pointer; width: fit-content; font-weight: 700; }
 /* ---- 實機控制台（ToF＋時間 Z 字模式，2026-12-21） ---- */
 .zz { --amber: #8a5a00; --amber-bg: #fff4dc; --blue: #1f6f8b; --ok-bg: #e5f1ea; }
 .zz .topbar { flex-wrap: wrap; }
+.zz .topbar { position: static; }
+.zz .zz-kv > div:first-child { grid-column: 1 / -1; }
+.zz .zz-stats > div:last-child { grid-column: auto / -1; }
+@media(max-width:560px) {
+  .zz .zz-stats > div:last-child { grid-column: 1 / -1; display:flex; align-items:center; gap:12px; }
+  .zz .zz-stats > div:last-child .zz-stat-sub { margin-left:auto; }
+  .zz .zz-map svg text { font-size:23px; }
+}
+.zz .ic { width: 1.25em; height: 1.25em; vertical-align: middle; margin: -3px 6px 0 0; }
+.zz .zz-connect { margin: 5vh auto; max-width: 680px; padding: clamp(18px,4vw,38px); gap: 18px;
+  border-top: 5px solid var(--green); box-shadow: 0 16px 44px #1728230d; }
+.zz .zz-connect button { padding: 12px 18px; }
+.zz .zz-demo-row { padding-top: 20px; align-items: center; }
+.zz .zz-demo-row button { color: var(--green); background: var(--ok-bg); }
+.zz .zz-toast { pointer-events: none; }
+.zz-range { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:6px; }
+.zz-range > div { display:grid; border-radius:9px; padding:8px; text-align:center; background:#eef5f2; }
+.zz-range span { font-size:13px; color:var(--muted); }
+.zz-range b { font-size:15px; font-variant-numeric:tabular-nums; }
+.zz-range > div.near { color:var(--red); background:#ffeaeb; }
+.zz-range > div:nth-child(2) svg { transform:rotate(180deg); }
+.zz-range > div:nth-child(3) svg { transform:rotate(-90deg); }
+.zz-range > div:nth-child(4) svg { transform:rotate(90deg); }
+.zz .zz-field, .zz .zz-input, .zz .zz-input input { min-width:0; }
+@media(max-width:500px) {
+  .zz-range { grid-template-columns:1fr 1fr; }
+  .zz .zz-connect button { width:100%; }
+  .zz .zz-safety-actions button { min-width:0; padding-inline:5px; }
+  .zz .zz-toast { position:static; margin:12px 0; }
+}
 .zz-top-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .zz-link-pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
   border: 1px solid var(--line); background: var(--surface); font-size: .875rem; font-weight: 700; }

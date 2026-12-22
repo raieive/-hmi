@@ -7,6 +7,7 @@
   },
   "scripts": {
     "dev": "vinext dev",
+    "typecheck": "wrangler types worker-configuration.d.ts --config dist/server/wrangler.json && tsc --noEmit -p . && tsc --noEmit -p tsconfig.worker.json",
     "build": "vinext build",
     "start": "wrangler dev --local --config dist/server/wrangler.json --persist-to .wrangler/preview --ip 127.0.0.1 --port 3002",
     "test": "npm run build && node --test tests/rendered-html.test.mjs",

@@ -50,8 +50,10 @@ export default function BoardMap({ geometry: g, track, tofMm, tofMask, live }: P
     const half = i < 2 ? g.robotL / 2 : g.robotW / 2;
     const rad = ((heading + sensorOffset[i]) * Math.PI) / 180;
     const far = mm === farMm;
-    const len = far ? 2000 : mm;
     const sx = pos.x + Math.cos(rad) * half, sy = pos.y + Math.sin(rad) * half;
+    // 超出量程只畫虛線至圖面邊緣，避免把 2000 mm 當成實際距離。
+    const edge = [g.boardW - sx, g.boardH - sy, sx, sy][((heading + sensorOffset[i]) % 360) / 90];
+    const len = Math.max(0, far ? edge : Math.min(mm, edge));
     return { i, sx, sy, ex: sx + Math.cos(rad) * len, ey: sy + Math.sin(rad) * len, far, mm };
   }) : [];
 
@@ -81,9 +83,9 @@ export default function BoardMap({ geometry: g, track, tofMm, tofMask, live }: P
         <rect x={-g.robotL / 2} y={-g.robotW / 2} width={g.robotL} height={g.robotW} rx={14 * k} strokeWidth={2 * k} />
         <path d={`M${g.robotL / 2 - 4 * k} 0 L${g.robotL / 2 - 26 * k} ${-14 * k} L${g.robotL / 2 - 26 * k} ${14 * k} Z`} className="zz-nose" />
       </g>}
-      {rays.map((r) => r && <text key={`t${r.i}`} className="zz-ray-label" fontSize={font}
+      {rays.map((r) => r && Math.hypot(r.ex-r.sx,r.ey-r.sy) > 80*k && <text key={`t${r.i}`} className="zz-ray-label" fontSize={font}
         x={(r.sx + r.ex) / 2} y={(r.sy + r.ey) / 2 - 6 * k} textAnchor="middle">
-        {sensorNames[r.i]} {r.far ? "淨空" : `${Math.round(r.mm / 10)} cm`}</text>)}
+        {sensorNames[r.i]} {r.far ? "FAR" : `${Math.round(r.mm / 10)} cm`}</text>)}
       {!pos && <text x={g.boardW / 2} y={g.boardH / 2} className="zz-map-empty" fontSize={font * 1.2} textAnchor="middle">
         {live ? "準備感測器後，用四向 ToF 估算位置" : "尚未連線"}</text>}
       {hover && <g pointerEvents="none">

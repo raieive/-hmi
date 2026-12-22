@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 
 import { useEffect, useRef, useState } from "react";
 
@@ -120,7 +121,7 @@ export default function PicoStatus() {
         </div>
         <nav className="pico-links" aria-label="Pico 操作台導覽">
           <a className="view-link" href="/pico/ble">藍牙狀態</a>
-          <a className="view-link" href="/">回到實機控制台</a>
+          <Link className="view-link" href="/">回到實機控制台</Link>
         </nav>
       </header>
       <section className="metrics" aria-label="Pico 診斷摘要">

@@ -34,9 +34,10 @@ type GattServer = {
   getPrimaryService(uuid: string): Promise<GattService>;
   disconnect(): void;
 };
-export type BleDevice = EventTarget & { gatt?: GattServer; name?: string };
+export type BleDevice = EventTarget & { id: string; gatt?: GattServer; name?: string };
 type BleNavigator = Navigator & {
   bluetooth?: {
+    getDevices?(): Promise<BleDevice[]>;
     requestDevice(options: { filters: { services: string[] }[] }): Promise<BleDevice>;
   };
 };
@@ -141,19 +142,14 @@ export async function signOperation(nonce: DataView, key: CryptoKey, op: Operati
 function bluetoothApi() {
   const localHost = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
   const bluetooth = (navigator as BleNavigator).bluetooth;
-  if (!localHost || !bluetooth) throw new Error("請在本機 Chrome 開啟實機控制台");
+  if (!localHost || !bluetooth || !window.isSecureContext || window.top !== window.self) throw new Error("請在本機 Chrome 開啟實機控制台");
   return bluetooth;
 }
 
-// 匯入後的金鑰不可匯出，只保存在目前分頁的記憶體，用於自動重連。
-export async function importControlKey(hexKey: string) {
-  if (!/^[0-9a-f]{64}$/i.test(hexKey)) throw new Error("請輸入 64 碼 BLE 操控金鑰");
-  const rawKey = Uint8Array.from(hexKey.match(/../g)!, (pair) => parseInt(pair, 16));
-  try {
-    return await crypto.subtle.importKey("raw", rawKey, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  } finally {
-    rawKey.fill(0);
-  }
+// 只搜尋曾在這個來源驗證的裝置，不自動選取其他 Pico。
+export async function rememberedCleaner(id: string) {
+  const devices = await bluetoothApi().getDevices?.();
+  return devices?.find((device) => device.id === id);
 }
 
 // 選擇裝置需要使用者點擊；之後同一個 device 可在不點擊的情況下重新連線。
@@ -161,17 +157,15 @@ export async function requestCleaner() {
   return bluetoothApi().requestDevice({ filters: [{ services: [serviceId] }] });
 }
 
-export async function connectAutoBle(hexKey: string, disconnected: () => void) {
-  bluetoothApi();
-  const key = await importControlKey(hexKey);
-  return openSession(await requestCleaner(), key, disconnected);
-}
-
-export async function openSession(device: BleDevice, key: CryptoKey, disconnected: () => void) {
+export async function openSession(device: BleDevice, key: CryptoKey, disconnected: () => void, signal: AbortSignal) {
   const gatt = device.gatt;
   if (!gatt) throw new Error("找不到 Pico 的 BLE 服務");
+  const abort = () => gatt.disconnect();
+  signal.addEventListener("abort", abort, {once:true});
   try {
+    signal.throwIfAborted();
     await gatt.connect();
+    signal.throwIfAborted();
     const service = await gatt.getPrimaryService(serviceId);
     const challenge = await service.getCharacteristic(characteristic(5));
     const control = await service.getCharacteristic(characteristic(6));
@@ -181,17 +175,27 @@ export async function openSession(device: BleDevice, key: CryptoKey, disconnecte
     const read = async () => decodeStatus(await status.readValue());
     const send = async (op: Operation, argument = 1) => {
       const frame = await signOperation(await challenge.readValue(), key, op, argument);
+      signal.throwIfAborted();
       await control.writeValueWithResponse(frame);
     };
     // 驗證本機金鑰。待命心跳不會準備或開始行駛。
+    const before = await read();
+    if (before.active || before.busy) throw new Error("裝置忙碌，請先確認機身已停止。");
     await send(operations.heartbeat);
     const initial = await read();
+    signal.throwIfAborted();
+    if (!gatt.connected || initial.active) throw new Error("Pico 狀態異常。");
+    signal.removeEventListener("abort", abort);
     device.addEventListener("gattserverdisconnected", disconnected, { once: true });
     return {
-      initial, read, send, disconnect: () => gatt.disconnect(), deviceName: device.name ?? "Pico",
+      initial, read, send, disconnect: () => {
+        device.removeEventListener("gattserverdisconnected", disconnected);
+        gatt.disconnect();
+      }, deviceName: device.name ?? "Pico",
       readCalibration: calibration ? async () => decodeCalibration(await calibration.readValue()) : null,
     };
   } catch (error) {
+    signal.removeEventListener("abort", abort);
     gatt.disconnect();
     throw error;
   }

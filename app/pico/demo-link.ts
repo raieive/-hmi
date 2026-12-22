@@ -3,10 +3,11 @@
 // 在虛擬黑板上模擬機身、四向 ToF 與 BLE 狀態封包，讓操作者不接 Pico 也能看完整流程。
 // 封包以與韌體相同的位元組格式產生，再經 decodeStatus／decodeCalibration 解碼。
 import { decodeCalibration, decodeStatus, operations, type Operation } from "./auto-ble-client";
-import { farMm, type Geometry, type Heading } from "./timed-logic";
+import { farMm, type Geometry, type Heading, type TrackSample } from "./timed-logic";
 import { cycleMs, phaseCode, TimedTask, type Motion } from "./zigzag-task";
 
 export type DemoOptions = { geometry: Geometry; startHeading: Heading };
+export type DemoPico = ReturnType<typeof createDemoPico>;
 
 export function createDemoPico(options: DemoOptions) {
   let g = options.geometry;
@@ -17,8 +18,10 @@ export function createDemoPico(options: DemoOptions) {
   let duty = 100, prepared = false, active = false, origin = false, estop = false, stopAck = true;
   let sequence = 0, accepted = false, stopCode = 0, calibSeq = 0, battery = 12300;
   let calibUntil = 0, calibMotion: Motion = "stop";
-  let lastMotion: Motion = "stop", lastHeartbeat = 0, connected = false;
+  let remainder = 0, lastHeartbeat = 0, connected = false;
   let onDrop: (() => void) | null = null;
+  // 10× 時兩次網頁輪詢相隔約 40 個模擬週期，保留中間的轉向與路徑。
+  const samples: TrackSample[] = [];
 
   const speedMmS = () => 1.5 * duty;           // 100% 約 150 mm/s。
   const turnDegMs = () => 90 / task.config.turn90Ms;  // 模擬為「設定時間剛好轉 90°」。
@@ -44,7 +47,8 @@ export function createDemoPico(options: DemoOptions) {
     stopCode = { stopped: 1, estop: 2, link_lost: 3, tof_fault: 4, done: 8 }[result];
     if (result !== "done") task.phase = result === "stopped" || result === "estop" ? "idle" : "fault";
     origin = false;
-    lastMotion = "stop";
+    calibMotion = "stop";
+    calibUntil = 0;
     stopAck = true;
   }
 
@@ -71,7 +75,6 @@ export function createDemoPico(options: DemoOptions) {
       if (task.phase === "complete") return finish("done");
       if (task.phase === "fault") return finish("tof_fault");
       stopAck = motion === "stop";
-      lastMotion = motion;
       move(motion, cycleMs);
     } else if (calibUntil > simNow) {
       stopAck = false;
@@ -86,13 +89,16 @@ export function createDemoPico(options: DemoOptions) {
   function advance() {
     const real = performance.now();
     if (!lastReal) lastReal = real;
-    let budget = Math.min(2000, (real - lastReal) * speedUp);
+    let budget = remainder + Math.min(2000, (real - lastReal) * speedUp);
     lastReal = real;
     while (budget >= cycleMs) {
       simNow += cycleMs;
       budget -= cycleMs;
+      const moving = active;
       cycle(real);
+      if (moving) samples.push({ phase:task.phase, active, tofMm:tof(), tofMask:15 });
     }
+    remainder = budget;
     battery = Math.max(10800, battery - (active ? 0.02 : 0.002) * speedUp);
   }
 
@@ -185,6 +191,8 @@ export function createDemoPico(options: DemoOptions) {
       const guard = () => { if (!connected) throw new Error("模擬連線已中斷"); };
       return {
         initial: statusFrame(),
+        drainSamples: () => samples.splice(0),
+        spraying: () => active && task.spray(simNow),
         deviceName: "Cleaner Pico Auto（模擬）",
         read: async () => { guard(); advance(); return statusFrame(); },
         send: async (op: Operation, argument = 1) => { guard(); command(op, argument); },
@@ -196,7 +204,8 @@ export function createDemoPico(options: DemoOptions) {
     drop(notify = true) {
       if (!connected) return;
       connected = false;
-      if (active || origin) finish("link_lost");
+      samples.length = 0;
+      if (active || origin || calibUntil > simNow) finish("link_lost");
       const callback = onDrop;
       onDrop = null;
       if (notify) callback?.();
@@ -209,7 +218,10 @@ export function createDemoPico(options: DemoOptions) {
     },
     // 重新放置機身（只在未行駛時）。
     place(nx: number, ny: number, heading: Heading) {
-      if (active) return false;
+      if (active || calibUntil > simNow) return false;
+      origin = false;
+      task.phase = "idle";
+      task.completed = task.planned = 0;
       x = Math.min(g.boardW - g.robotW / 2, Math.max(g.robotW / 2, nx));
       y = Math.min(g.boardH - g.robotW / 2, Math.max(g.robotW / 2, ny));
       angle = heading;

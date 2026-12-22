@@ -376,6 +376,12 @@ export class BoardTracker {
   }
 
   update(s: TrackSample): TrackSnapshot {
+    this.consume(s);
+    return this.snapshot();
+  }
+
+  // 批次重播時最後才計算顯示格，避免每 40 ms 複製整段路徑。
+  consume(s: TrackSample) {
     if (s.active && !this.active) {
       this.heading = this.startHeading;  // 新任務從設定的出發方向開始推算。
       this.sweep = 1;
@@ -407,7 +413,6 @@ export class BoardTracker {
     } else {
       this.fresh = false;
     }
-    return this.snapshot();
   }
 
   snapshot(): TrackSnapshot {

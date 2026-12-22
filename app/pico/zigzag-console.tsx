@@ -1,8 +1,10 @@
 "use client";
 
 // 實機控制台（ToF＋時間 Z 字模式）。
-import { useRef, useState } from "react";
-import { importControlKey, openSession, operations, requestCleaner, stopReasons, tofDirections } from "./auto-ble-client";
+import { useEffect, useRef, useState } from "react";
+import { Icon } from "./icon";
+import { profile, importPairingFile } from "./pairing";
+import { rememberedCleaner, openSession, operations, requestCleaner, stopReasons, tofDirections } from "./auto-ble-client";
 import BoardMap from "./board-map";
 import { createDemoPico, type DemoPico } from "./demo-link";
 import { DriveSettingsPanel, GeometryPanel } from "./drive-settings";
@@ -30,8 +32,13 @@ export default function ZigzagConsole() {
   const [store, save] = useSettingsStore();
   const ble = useCleanerBle(store.geometry, store.startHeading);
   const { status, calibration, link, track, clock } = ble;
-  const [key, setKey] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
+  const [key, setKey] = useState<CryptoKey>();
+  const [pairNote, setPairNote] = useState("");
+  const file = useRef<HTMLInputElement>(null);
+  const [confirmId, confirm] = useState<number | null>(null);
+  const [originId, lock] = useState<number | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [demoSpeed, setDemoSpeed] = useState(4);
   const demo = useRef<DemoPico | null>(null);
 
@@ -41,37 +48,104 @@ export default function ZigzagConsole() {
     shiftMs: calibration.shiftMs, segmentMs: calibration.segmentMs } : null;
   const written = !!pico && settingsDiff(settings, pico).length === 0;
   const online = status !== undefined && link.state === "connected";
-  const sure = confirmed && online;
-  const idle = online && !ble.busy && !status.busy && !status.active;
+  const sure = online && !status.estop && confirmId === link.connectedAt;
+  const locked = sure && originId === link.connectedAt && status.origin;
+  const idle = online && !ble.busy && !status.busy && !status.active && !calibration?.driving;
   const mission = {
     zigzagFirmware: zigzag, estop: !!status?.estop, active: !!status?.active, busy: ble.busy || !!status?.busy,
     driving: !!calibration?.driving, calibrated: !!status?.calibrated, written, confirmed: sure,
-    prepared: !!status?.prepared, origin: !!status?.origin, stopAck: !!status?.stopAck, frontMm: status?.frontMm ?? 0,
+    prepared: !!status?.prepared, origin: locked, stopAck: !!status?.stopAck, frontMm: status?.frontMm ?? 0,
   };
   const blockers = startBlockers(mission);
   const steps = missionSteps(mission);
   const resumeWhy = status ? resumeBlockers(status) : [];
   const phase = status?.phase ?? "idle";
   const info = status?.estop ? { label: "急停鎖定", tone: "danger" as const } : phaseInfo[phase];
-  const spraying = sprayEstimate(phase, clock.straightSince, clock.now);
+  const spraying = link.demo ? ble.demoSpray : sprayEstimate(phase, clock.straightSince, clock.now);
   const battery = calibration ? batteryState(calibration.batteryValid, calibration.batteryMv) : null;
   const elapsed = clock.activeSince !== null ? formatDuration(clock.now - clock.activeSince) : null;
   const front = status?.frontMm ?? 0;
   const clear = frontClear(front);
 
-  async function connectReal() {
-    const hex = key.trim();
-    if (!/^[0-9a-f]{64}$/i.test(hex)) {
-      ble.note("請輸入 64 碼 BLE 操控金鑰", "warn");
-      return;
+  const { connect } = ble;
+  useEffect(() => {
+    if (loaded) return;
+    let valid = true;
+    async function restore() {
+      try {
+        const record = await profile();
+        if (!valid || !record) return;
+        setKey(record.key);
+        if (record.paused) { setPairNote("自動連線已暫停，請手動選取裝置。"); return; }
+        const device = await rememberedCleaner(record.id);
+        if (!valid) return;
+        if (device && !document.hidden) {
+          void connect((lost, signal) => openSession(device, record.key, lost, signal), false, true);
+        } else setPairNote("請按「連線到 Pico」重選裝置，無須再次選檔。");
+      } catch { if (valid) setPairNote("請使用本機 Chrome，並允許藍牙存取。"); }
+      finally { if (valid) setLoaded(true); }
     }
+    void restore();
+    return () => { valid = false; };
+  }, [connect, loaded]);
+
+  async function selectFile(input: HTMLInputElement) {
+    const f = input.files?.[0];
+    input.value = "";
+    if (!f) return;
+    setKey(undefined);
     try {
-      const device = await requestCleaner();  // 需要使用者點擊，先選裝置。
-      const cryptoKey = await importControlKey(hex);
-      setKey("");
-      await ble.connect((lost) => openSession(device, cryptoKey, lost), false);
-    } catch (error) {
-      ble.note(error instanceof Error ? error.message : "Pico 藍牙連線失敗", "warn");
+      setKey(await importPairingFile(f));
+      setPairNote("配對檔已載入，請按「連線到 Pico」選取裝置。");
+    } catch { setPairNote("請選取 32 位元組的 ble-auto-key.bin。"); }
+  }
+
+  async function connectReal() {
+    if (!key) return;
+    setSelecting(true);
+    try {
+      const device = await requestCleaner();
+      if (await connect((lost, signal) => openSession(device, key, lost, signal), false)) {
+        try { await profile({ id: device.id, key, paused: false }); }
+        catch { ble.note("瀏覽器無法儲存配對，本次分頁仍可重連。", "warn"); }
+      }
+    } catch { setPairNote("未選取裝置，請確認 Pico 已上電並使用本機 Chrome。"); }
+    finally { setSelecting(false); }
+  }
+
+  async function closeLink() {
+    ble.disconnect();
+    if (!link.demo) {
+      setPairNote("已中斷連線，暫停自動連線。");
+      try {
+        const record = await profile();
+        if (record) await profile({ ...record, paused: true });
+      } catch { setPairNote("無法更新配對紀錄，請清除此網站的資料。"); }
+    }
+  }
+
+  function place(position: "middle" | "edge" | "corner" | "random") {
+    const g = store.geometry;
+    const h = store.startHeading;
+    const horizontal = h % 180 === 0;
+    const nearX = (horizontal ? g.robotL : g.robotW) / 2 + 50;
+    const nearY = (horizontal ? g.robotW : g.robotL) / 2 + 50;
+    let x = g.boardW / 2, y = g.boardH / 2;
+    if (position === "random") {
+      x = nearX + Math.random() * (g.boardW - 2 * nearX);
+      y = nearY + Math.random() * (g.boardH - 2 * nearY);
+    } else if (position !== "middle") {
+      if (horizontal) x = h === 0 ? g.boardW - nearX : nearX;
+      else y = h === 90 ? g.boardH - nearY : nearY;
+      if (position === "corner") {
+        if (horizontal) y = nearY;
+        else x = nearX;
+      }
+    }
+    demo.current?.setGeometry(g);
+    if (demo.current?.place(x, y, h)) {
+      lock(null);
+      ble.clearTrack();
     }
   }
 
@@ -91,7 +165,7 @@ export default function ZigzagConsole() {
     <header className="topbar">
       <div>
         <p className="product">水洗黑板清潔機器人・ToF＋時間 Z 字模式</p>
-        <h1>實機控制台</h1>
+        <h1>{link.demo && link.state !== "idle" ? "Z 字清洗模擬" : "實機控制台"}</h1>
       </div>
       <div className="zz-top-right">
         <span className={`zz-link-pill ${link.state}`} role="status" aria-live="polite">
@@ -106,17 +180,22 @@ export default function ZigzagConsole() {
 
     {!showConsole && <section className="card zz-connect" aria-labelledby="zz-connect-title">
       <h2 id="zz-connect-title">連線到 Pico</h2>
-      <p>請用本機 Chrome 開啟（http://127.0.0.1:3002/），並燒錄 ToF＋時間 Z 字模式韌體。金鑰只保存在這個分頁的記憶體，用於斷線後自動重連。</p>
+      <p>第一次使用請選取 ble-auto-key.bin，再授權 Pico W。配對保存在此瀏覽器，請使用自己的電腦。</p>
       <div className="zz-row">
-        <label className="zz-field grow"><span>BLE 操控金鑰（64 碼）</span>
-          <input type="password" value={key} autoComplete="off" spellCheck={false} disabled={ble.busy}
-            onChange={(e) => setKey(e.currentTarget.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") void connectReal(); }} />
-        </label>
-        <button type="button" className="primary" disabled={ble.busy} onClick={() => void connectReal()}>連線到 Pico</button>
+        <input ref={file} type="file" accept=".bin" hidden aria-label="配對檔" onChange={e=>void selectFile(e.currentTarget)}/>
+        <button disabled={!loaded || selecting || ble.busy} onClick={()=>file.current?.click()}>
+          <Icon name="file"/>{key ? "更換配對檔" : "選取配對檔"}</button>
+        <button type="button" className="primary" disabled={!loaded || !key || selecting || ble.busy}
+          onClick={()=>void connectReal()}><Icon name="bluetooth"/>連線到 Pico</button>
+        {key && <button disabled={selecting || ble.busy} onClick={async ()=>{
+          setKey(undefined);
+          try { await profile(null); setPairNote("已清除配對紀錄。"); }
+          catch { setPairNote("清除失敗，請清除此網站的資料。"); }
+        }}>忘記配對</button>}
       </div>
+      {pairNote && <p className="zz-note" role="status">{pairNote}</p>}
       <div className="zz-row zz-demo-row">
-        <button type="button" disabled={ble.busy} onClick={connectDemo}>模擬模式（不接 Pico）</button>
+        <button type="button" disabled={!loaded || selecting || ble.busy} onClick={connectDemo}><Icon name="route"/>模擬模式（不接 Pico）</button>
         <span className="zz-note">用虛擬黑板跑完整流程，可先看介面與 Z 字路徑。</span>
       </div>
       {ble.message && <p role="status">{ble.message}</p>}
@@ -127,7 +206,7 @@ export default function ZigzagConsole() {
         <div className="zz-safety-state">
           <span className="zz-phase-label">{online ? info.label : linkLabels[link.state]}</span>
           <span className="zz-safety-sub">{online ? (elapsed ? `任務 ${elapsed}` : status.prepared ? "感測器已準備" : "感測器未準備")
-            : "斷線期間 Pico 會自動停車"}</span>
+            : "連線已中斷，請確認機身已停止"}</span>
         </div>
         <div className="zz-safety-actions">
           {status?.phase === "blocked" && status.active &&
@@ -135,8 +214,8 @@ export default function ZigzagConsole() {
               title={resumeWhy.join("；")} onClick={() => void ble.issue(operations.resume, 1, "繼續")}>繼續</button>}
           {status?.estop && <button type="button" disabled={!online || ble.busy || status.active}
             onClick={() => void ble.issue(operations.reset, 1, "解除急停")}>解除急停</button>}
-          <button type="button" disabled={!online} onClick={stop}><span className="stop-square" />停止清洗</button>
-          <button type="button" className="emergency" disabled={!online} onClick={estop}>緊急停止</button>
+          <button type="button" disabled={!online} onClick={stop}><Icon name="stop"/>停止清洗</button>
+          <button type="button" className="emergency" disabled={!online} onClick={estop}><Icon name="alert"/>緊急停止</button>
         </div>
       </section>
 
@@ -158,7 +237,7 @@ export default function ZigzagConsole() {
               <p className="zz-stat-sub">依 ToF 位置估算</p></div>
             <div><h2>水泵</h2>
               <p className="zz-stat">{online && status.active ? (spraying ? "噴水中" : "關") : "關"}</p>
-              <p className="zz-stat-sub">依時序推算</p></div>
+              <p className="zz-stat-sub">{link.demo ? "模擬輸出" : "依時序推算"}</p></div>
             <div><h2>電池</h2>
               <p className={`zz-stat ${battery?.tone === "warn" ? "warn" : ""}`}>{battery?.label ?? "—"}</p>
               <p className="zz-stat-sub">{status?.active ? "行駛中不更新" : "8.0～17.5 V"}</p></div>
@@ -166,9 +245,22 @@ export default function ZigzagConsole() {
 
           <section className="card zz-card" aria-labelledby="zz-map-title">
             <div className="zz-card-head">
-              <h2 id="zz-map-title">黑板位置與清洗紀錄</h2>
-              <button type="button" onClick={ble.clearTrack}>清除紀錄</button>
+              <h2 id="zz-map-title"><Icon name="route"/>黑板位置與清洗紀錄</h2>
+              <div className="zz-row">
+                <button type="button" disabled={!idle || !zigzag || status.estop}
+                  onClick={()=>{ lock(null); void ble.issue(operations.prepare, 1, "測試四向測距"); }}>
+                  <Icon name="scan"/>只測距</button>
+                <button type="button" disabled={!idle} onClick={ble.clearTrack}>清除紀錄</button>
+              </div>
             </div>
+            <div className="zz-range">{["前方","後方","左側","右側"].map((label,i)=>{
+              const mm = status?.tofMm[i] ?? 0;
+              const enabled = online && !!(status.tofMask & (1 << i));
+              return <div key={label} className={enabled && mm > 0 && mm <= triggerMm ? "near":""}>
+                <span><Icon name="arrow"/>{label}</span>
+                <b>{!enabled ? "未啟用" : mm === 65535 ? "超出量程" : formatMm(mm)}</b>
+              </div>;
+            })}</div>
             <BoardMap geometry={store.geometry} track={track} tofMm={status?.tofMm ?? []} tofMask={status?.tofMask ?? 0} live={online} />
             {online && status.prepared && <p className="zz-note">
               啟用的 ToF：{tofDirections.filter((_, i) => status.tofMask & (1 << i)).join("、") || "無"}
@@ -179,10 +271,10 @@ export default function ZigzagConsole() {
             <h2 id="zz-flow-title">Z 字流程</h2>
             <ol className="zz-flow">
               {flowSteps.map((step) => <li key={step.key}
-                className={(step.phases as readonly string[]).includes(phase) && status?.active ? "on" : ""}>{step.label}</li>)}
+                className={(step.phases as readonly string[]).includes(phase) && status?.active ? "on" : ""}>{step.key === "shift" ? `換行 ${store.geometry.shiftMm / 10} cm` : step.label}</li>)}
             </ol>
             <p className="zz-note">到邊（前方 ≤ {triggerMm / 10} cm）→ 轉 90° → 換行 {store.geometry.shiftMm / 10} cm → 同方向再轉 90° → 往回清；
-              下一次到邊改向另一側轉。一側清到底後掉頭沿邊回程，再清出發點另一側，不重複走已清區域。</p>
+              下一次到邊改向另一側轉。一側清到底後掉頭沿邊回程，再清出發點另一側，兩趟的清洗區域可能重疊。</p>
           </section>
 
           <section className="card zz-card" aria-labelledby="zz-mission-title">
@@ -190,16 +282,16 @@ export default function ZigzagConsole() {
             <ol className="zz-steps">
               {steps.map((s, i) => <li key={s.key} className={s.state}><span className="zz-step-no">{s.state === "done" ? "✓" : i + 1}</span>{s.label}</li>)}
             </ol>
-            <label className="zz-check"><input type="checkbox" checked={sure} disabled={!idle}
-              onChange={(e) => setConfirmed(e.currentTarget.checked)} />
-              安全繩已固定、下方淨空、機身已放在黑板上且水已補滿</label>
+            <label className="zz-check"><input type="checkbox" checked={sure} disabled={!idle || !!status?.estop}
+              onChange={(e) => { confirm(e.currentTarget.checked ? link.connectedAt : null); lock(null); }} />
+              {link.demo ? "模擬安全確認（不會連接實機）" : "安全繩已固定、下方淨空、機身已放在黑板上且水已補滿"}</label>
             <div className="zz-row">
               <button type="button" disabled={!idle || !sure || status.estop || !zigzag}
-                onClick={() => void ble.issue(operations.prepare, 1, "準備感測器")}>準備</button>
-              <button type="button" disabled={!idle || !sure || status.estop || !status.prepared}
-                onClick={() => void ble.issue(operations.lockOrigin, 1, "鎖定起點")}>鎖定起點</button>
+                onClick={() => { lock(null); void ble.issue(operations.prepare, 1, "準備感測器"); }}><Icon name="scan"/>準備</button>
+              <button type="button" disabled={!idle || !sure || !zigzag || status.estop || !status.prepared}
+                onClick={async () => { if (await ble.issue(operations.lockOrigin, 1, "鎖定起點")) lock(link.connectedAt); }}><Icon name="aim"/>鎖定起點</button>
               <button type="button" className="primary" disabled={blockers.length > 0}
-                onClick={() => void ble.issue(operations.startSegments, lanesArg(settings), "開始清洗")}>開始清洗</button>
+                onClick={() => { lock(null); void ble.issue(operations.startSegments, lanesArg(settings), "開始清洗"); }}><Icon name="play"/>開始清洗</button>
             </div>
             {online && !status.active && blockers.length > 0 && <p className="zz-note">還不能開始：{blockers[0]}</p>}
             {online && !status.active && status.prepared && startHints(status.tofMm, status.tofMask).map((hint) =>
@@ -219,7 +311,7 @@ export default function ZigzagConsole() {
         <aside className="zz-side">
           <section className="card zz-card" aria-labelledby="zz-link-title">
             <div className="zz-card-head">
-              <h2 id="zz-link-title">藍牙連線</h2>
+              <h2 id="zz-link-title"><Icon name="bluetooth"/>藍牙連線</h2>
               <span className={`zz-chip ${link.state === "connected" ? "ok" : link.state === "lost" ? "danger" : "warn"}`}>{linkLabels[link.state]}</span>
             </div>
             <dl className="zz-kv">
@@ -237,7 +329,7 @@ export default function ZigzagConsole() {
             <div className="zz-row">
               {(link.state === "lost" || link.state === "reconnecting" || link.state === "paused") &&
                 <button type="button" className="primary" onClick={ble.retryNow}>立即重連</button>}
-              <button type="button" onClick={() => ble.disconnect()}>中斷連線</button>
+              <button type="button" onClick={() => void closeLink()}><Icon name="power"/>中斷連線</button>
             </div>
             {link.demo && <div className="zz-demo">
               <h3>模擬控制</h3>
@@ -248,11 +340,10 @@ export default function ZigzagConsole() {
                   </select>
                 </label>
                 <button type="button" disabled={!online} onClick={() => demo.current?.drop()}>模擬藍牙斷線</button>
-                <button type="button" disabled={!online || status.active} onClick={() => {
-                  const g = store.geometry;
-                  demo.current?.place(g.robotW + Math.random() * (g.boardW - 2 * g.robotW),
-                    g.robotW + Math.random() * (g.boardH - 2 * g.robotW), store.startHeading);
-                }}>隨機放置機身</button>
+                <button disabled={!idle} onClick={()=>place("middle")}>板面中央</button>
+                <button disabled={!idle} onClick={()=>place("edge")}>車頭貼邊</button>
+                <button disabled={!idle} onClick={()=>place("corner")}>角落出發</button>
+                <button disabled={!idle} onClick={()=>place("random")}>隨機放置機身</button>
               </div>
             </div>}
           </section>
@@ -276,7 +367,8 @@ export default function ZigzagConsole() {
             換行 {picoValues(settings).shiftMs} ms（{store.geometry.shiftMm / 10} cm）。</p>
         </aside>
       </div>
-      {ble.message && <p className="zz-toast" role="status">{ble.message}</p>}
+      {ble.message && <p className="zz-toast" role="status">{status?.phase==="complete" && !status.active ?
+        "任務已完成，覆蓋率為估算值。" : ble.message}</p>}
     </>}
   </main>;
 }

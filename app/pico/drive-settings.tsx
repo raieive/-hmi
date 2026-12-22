@@ -184,7 +184,7 @@ export function GeometryPanel({ store, save, track, locked }: {
   const span = track?.estimate;
   return <section className="card zz-card" aria-labelledby="zz-geo-title">
     <h2 id="zz-geo-title">黑板與機身</h2>
-    <div className="zz-grid2">
+    <fieldset className="zz-grid2 zz-group" disabled={locked}>
       <NumberField label="黑板寬" unit="cm" value={cm(g.boardW)} min={30} max={1000} step={1}
         onChange={(v) => set({ boardW: v * 10 })} />
       <NumberField label="黑板高" unit="cm" value={cm(g.boardH)} min={30} max={1000} step={1}
@@ -201,7 +201,7 @@ export function GeometryPanel({ store, save, track, locked }: {
           {([0, 90, 180, 270] as Heading[]).map((h) => <option key={h} value={h}>{headingLabels[h]}</option>)}
         </select>
       </label>
-    </div>
+    </fieldset>
     <p className="zz-note">車頭方向用於把四向 ToF 對應到黑板的上下左右；行駛中依每次轉彎推算，假設每次剛好轉 90°。</p>
     {span && (span.spanX || span.spanY) && <p className="zz-note">
       ToF 實測：{span.spanX ? `寬約 ${cm(span.spanX)} cm` : ""}{span.spanX && span.spanY ? "、" : ""}

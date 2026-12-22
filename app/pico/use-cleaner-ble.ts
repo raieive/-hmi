@@ -7,15 +7,17 @@
 // - 分頁切到背景時中斷連線（背景計時器會被節流，心跳可能逾時），回到前景再自動重連。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { operations, stopReasons, type Calibration, type Operation, decodeStatus } from "./auto-ble-client";
-import { BoardTracker, phaseInfo, type Geometry, type Heading, type TrackSnapshot } from "./timed-logic";
+import { BoardTracker, phaseInfo, type Geometry, type Heading, type TrackSample, type TrackSnapshot } from "./timed-logic";
 
 export type Status = ReturnType<typeof decodeStatus>;
 export type Link = {
   initial: Status; deviceName: string;
+  drainSamples?(): TrackSample[];
+  spraying?(): boolean;
   read(): Promise<Status>; send(op: Operation, argument?: number): Promise<void>; disconnect(): void;
   readCalibration: (() => Promise<Calibration>) | null;
 };
-export type Opener = (disconnected: () => void) => Promise<Link>;
+export type Opener = (disconnected: () => void, signal: AbortSignal) => Promise<Link>;
 
 export type LinkState = "idle" | "connecting" | "connected" | "reconnecting" | "paused" | "lost";
 export type LinkInfo = {
@@ -40,6 +42,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
   const [calibration, setCalibration] = useState<Calibration | null>();  // null = 韌體沒有特徵 08。
   const [link, setLink] = useState<LinkInfo>(initialLink);
   const [busy, setBusy] = useState(false);
+  const [demoSpray, setDemoSpray] = useState(false);
   const [message, setMessage] = useState("");
   const [log, setLog] = useState<LogEntry[]>([]);
   const [history, setHistory] = useState<Sample[]>([]);
@@ -60,6 +63,9 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
   const attempt = useRef(0);
   const autoRef = useRef(true);
   const tracker = useRef<BoardTracker | null>(null);
+  const lifecycle = useRef<AbortController | null>(null);
+  const lostRef = useRef<(text: string, tone?: LogEntry["tone"]) => void>(() => {});
+  const retryRef = useRef<() => void>(() => {});
   const rtt = useRef<number | null>(null);
 
   useEffect(() => { autoRef.current = autoReconnect; }, [autoReconnect]);
@@ -100,6 +106,8 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
       setHistory((items) => [...items.filter((s) => t - s.t <= historyMs), { t, mm: next.frontMm }]);
     }
     if (tracker.current) {
+      for (const sample of session.current?.drainSamples?.() ?? []) tracker.current.consume(sample);
+      setDemoSpray(session.current?.spraying?.() ?? false);
       setTrack(tracker.current.update({ phase: next.phase, active: next.active, tofMm: next.tofMm, tofMask: next.tofMask }));
     }
   }, [note]);
@@ -128,18 +136,26 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
   // 建立（或重新建立）連線。
   const open = useCallback(async (reconnecting: boolean) => {
     const make = opener.current;
-    if (!make || session.current) return false;
+    if (!make || session.current || pending.current || document.hidden) return false;
+    const controller = new AbortController();
+    lifecycle.current = controller;
     pending.current = true;
+    const timeout = window.setTimeout(() => {
+      if (lifecycle.current !== controller) return;
+      lostRef.current("藍牙建立連線逾時。");
+    }, 15000);
     try {
-      const current: Link = await make(() => {
-        if (session.current === current) lostRef.current("Pico 藍牙已斷線。");
-      });
+      const current = await make(() => {
+        if (lifecycle.current === controller) lostRef.current("Pico 藍牙已斷線。");
+      }, controller.signal);
+      if (controller.signal.aborted || document.hidden) { current.disconnect(); return false; }
       session.current = current;
       statusRef.current = undefined;
       lastStopReason.current = null;
       running.current = false;
       apply(current.initial);
       await refreshCalibration(current);
+      if (session.current !== current) return false;
       const at = performance.now();
       setLink((l) => ({
         ...l, state: "connected", deviceName: current.deviceName, attempt: 0, nextRetryAt: null,
@@ -147,7 +163,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
       }));
       attempt.current = 0;
       if (reconnecting) {
-        setMessage("已自動重新連線。斷線期間 Pico 已停車，任務需要重新鎖定起點後開始。");
+        setMessage("已自動重新連線。請確認機身已停下，重新確認安全與起點。");
         note("已自動重新連線", "ok");
       } else {
         setMessage(`已連線到 ${current.deviceName}。`);
@@ -155,7 +171,8 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
       }
       return true;
     } finally {
-      pending.current = false;
+      window.clearTimeout(timeout);
+      if (lifecycle.current === controller) pending.current = false;
     }
   }, [apply, note, refreshCalibration]);
 
@@ -180,19 +197,34 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     const n = attempt.current;
     setLink((l) => ({ ...l, state: "reconnecting", attempt: n, nextRetryAt: performance.now() + delay }));
     retryTimer.current = window.setTimeout(async () => {
+      if (!opener.current || session.current || pending.current) return;
+      if (!autoRef.current || document.hidden) { retryRef.current(); return; }
+      const make = opener.current;
       try {
-        if (!(await open(true))) scheduleRetry();
+        await open(true);
       } catch {
+        if (opener.current !== make || document.hidden) return;
         note(`第 ${n} 次重連失敗`, "warn");
-        scheduleRetry();
+        retryRef.current();
       }
     }, delay);
   }, [note, open]);
+
+  const cancel = useCallback(() => {
+    lifecycle.current?.abort();
+    lifecycle.current = null;
+    pending.current = false;
+    userCommand.current = false;
+    setBusy(false);
+    setCalibration(undefined);
+    setClock({ now: performance.now(), straightSince: null, activeSince: null });
+  }, []);
 
   // 非使用者要求的斷線：清除狀態並自動重連。
   function lost(text: string, tone: LogEntry["tone"] = "warn") {
     const current = session.current;
     session.current = null;
+    cancel();
     running.current = false;
     statusRef.current = undefined;
     current?.disconnect();
@@ -204,14 +236,17 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     attempt.current = 0;
     scheduleRetry();
   }
-  const lostRef = useRef(lost);
-  useEffect(() => { lostRef.current = lost; });
+  useEffect(() => {
+    lostRef.current = lost;
+    retryRef.current = scheduleRetry;
+  });
 
   // 使用者要求的斷線：不再重連，並忘記裝置與金鑰。
   const disconnect = useCallback((text = "已關閉 BLE 連線。") => {
     window.clearTimeout(retryTimer.current);
     const current = session.current;
     session.current = null;
+    cancel();
     opener.current = null;
     running.current = false;
     statusRef.current = undefined;
@@ -222,10 +257,12 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     setLink((l) => ({ ...initialLink, drops: l.drops, reconnects: l.reconnects }));
     setMessage(text);
     note(text);
-  }, [note]);
+  }, [cancel, note]);
 
-  const connect = useCallback(async (make: Opener, demo: boolean) => {
-    if (pending.current || session.current) return false;
+  const connect = useCallback(async (make: Opener, demo: boolean, restoring = false) => {
+    if (pending.current || session.current || document.hidden) return false;
+    tracker.current = new BoardTracker(geometry, startHeading);
+    setTrack(undefined);
     window.clearTimeout(retryTimer.current);
     opener.current = make;
     attempt.current = 0;
@@ -234,6 +271,12 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     try {
       return await open(false);
     } catch (error) {
+      if (opener.current !== make || document.hidden) return false;
+      if (restoring) {
+        setMessage("等待已配對的 Pico W 上電。");
+        scheduleRetry();
+        return false;
+      }
       const text = error instanceof Error ? error.message : "Pico 藍牙連線失敗。";
       opener.current = null;
       setLink((l) => ({ ...l, state: "idle" }));
@@ -243,14 +286,14 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     } finally {
       setBusy(false);
     }
-  }, [note, open]);
+  }, [note, open, geometry, startHeading, scheduleRetry]);
 
   const retryNow = useCallback(() => {
-    if (session.current || !opener.current) return;
+    if (session.current || !opener.current || pending.current || document.hidden) return;
     attempt.current = 0;
     window.clearTimeout(retryTimer.current);
     setLink((l) => ({ ...l, state: "reconnecting", attempt: 1, nextRetryAt: null }));
-    void open(true).catch(() => scheduleRetry());
+    void open(true).catch(() => { if (opener.current) scheduleRetry(); });
   }, [open, scheduleRetry]);
 
   // 輪詢：約每 160 ms 讀一次狀態；本頁開始的任務進行中先送心跳。
@@ -277,12 +320,12 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
         setLink((l) => ({ ...l, failedReads: l.failedReads + 1 }));
         if (session.current === current) lostRef.current("BLE 回報中斷。");
       } finally {
-        pending.current = false;
+        if (session.current === current) pending.current = false;
       }
     }, 160);
     function visibility() {
-      if (document.hidden && session.current) {
-        lostRef.current("操作台離開前景，已中斷 BLE（Pico 會停車），回到前景後自動重連。");
+      if (document.hidden && opener.current) {
+        lostRef.current("已離開前景並中斷藍牙，請確認實機已停下。");
       } else if (!document.hidden && !session.current && opener.current && autoRef.current) {
         attempt.current = 0;
         scheduleRetry();
@@ -295,6 +338,8 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
       document.removeEventListener("visibilitychange", visibility);
       const current = session.current;
       session.current = null;
+      opener.current = null;
+      lifecycle.current?.abort();
       current?.disconnect();
     };
   }, [apply, refreshCalibration, scheduleRetry]);
@@ -304,6 +349,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     const current = session.current;
     if (!current || !statusRef.current) return false;
     const stopping = op === operations.stop || op === operations.estop;
+    if (op === operations.resume && !running.current) return false;
     if (stopping) {
       running.current = false;
       if (userCommand.current) {
@@ -315,6 +361,10 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     }
     userCommand.current = true;
     setBusy(true);
+    // 逾時涵蓋整個 GATT 交易，包含等待讀取、簽章、寫入及回覆。
+    const timeout = window.setTimeout(() => {
+      if (session.current === current) lostRef.current(`${label}逾時，已中斷連線。請確認機身已停止。`, "danger");
+    }, stopping ? 300 : op === operations.prepare ? 9000 : 5000);
     try {
       const waitUntil = performance.now() + (stopping ? 300 : 500);
       while (pending.current && performance.now() < waitUntil) await sleep(20);
@@ -327,13 +377,19 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
         throw new Error("BLE occupied");
       }
       const before = await current.read();
+      if (session.current !== current) return false;
+      if (!stopping && (before.busy || (before.active && op !== operations.resume) ||
+          (before.estop && op !== operations.reset))) return false;
+      if (op === operations.startSegments && (before.active || before.busy || before.estop ||
+          !before.prepared || !before.origin || !before.calibrated || !before.stopAck || !before.frontMm)) return false;
       await current.send(op, argument);
-      const deadline = performance.now() + 4500;
+      const deadline = performance.now() + (op === operations.prepare ? 8500 : 4500);
       while (session.current === current && performance.now() < deadline) {
         const next = await current.read();
+        if (session.current !== current) return false;
         if (next.sequence === ((before.sequence + 1) & 255)) {
           apply(next);
-          running.current = next.active && !stopping && (running.current || next.accepted);
+          running.current = next.active && !stopping && (running.current || (op === operations.startSegments && next.accepted));
           if (next.accepted) {
             setMessage(`${label}：Pico 已接受。`);
             note(`${label}：已接受`, stopping ? "warn" : "ok");
@@ -341,11 +397,12 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
             setMessage(`${label}：Pico 拒絕。`);
             note(`${label}：被拒絕`, "warn");
           }
-          if (stopping && !next.accepted) {
+          if (stopping && (!next.accepted || !next.stopAck)) {
             lostRef.current("停止寫入尚未確認，已斷線。請用機身急停確認停止。", "danger");
             return false;
           }
-          if (!next.active) await refreshCalibration(current);
+          if (!next.active && !stopping) await refreshCalibration(current);
+          if (session.current !== current) return false;
           return next.accepted;
         }
         await sleep(45);
@@ -355,8 +412,11 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
       if (session.current === current) lostRef.current(`${label}未獲 Pico 確認，已中斷連線。`, "danger");
       return false;
     } finally {
-      userCommand.current = false;
-      setBusy(false);
+      window.clearTimeout(timeout);
+      if (session.current === current) {
+        userCommand.current = false;
+        setBusy(false);
+      }
     }
   }, [apply, note, refreshCalibration]);
 
@@ -367,7 +427,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
   }, [note]);
 
   return {
-    status, calibration, link, busy, message, log, history, track, clock, autoReconnect,
+    status, calibration, link, busy, message, log, history, track, clock, autoReconnect, demoSpray,
     setAutoReconnect, connect, disconnect, retryNow, issue, clearTrack, note,
   };
 }

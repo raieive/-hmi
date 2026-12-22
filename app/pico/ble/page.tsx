@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 
 import { useEffect, useRef, useState } from "react";
 import UsbPeripherals from "../usb-peripherals";
@@ -150,7 +151,7 @@ export default function PicoBleStatus() {
         <nav className="pico-links" aria-label="Pico 操作台導覽">
           <a className="view-link" href="#usb-controls">USB 硬體控制</a>
           <a className="view-link" href="/pico">USB 台架診斷</a>
-          <a className="view-link" href="/">回到實機控制台</a>
+          <Link className="view-link" href="/">回到實機控制台</Link>
         </nav>
       </header>
       <section className="metrics" aria-label="Pico 藍牙診斷摘要">

@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 
 import { useEffect, useReducer, useState } from "react";
 import { atStart, board, bottom, initial, lanes, simulate, top } from "../simulation";
@@ -40,7 +41,7 @@ export default function Home() {
           <h1>清潔操作台</h1>
         </div>
         <div className="top-actions">
-          <a className="view-link" href="/">實機控制台</a>
+          <Link className="view-link" href="/">實機控制台</Link>
           <span className="mode-label">模擬模式</span>
           <button className="emergency" disabled={!connected || locked}
             onClick={() => { setResetOpen(false); dispatch({ type: "estop" }); }}>
