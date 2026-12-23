@@ -102,7 +102,8 @@ export function createDemoPico(options: DemoOptions) {
     battery = Math.max(10800, battery - (active ? 0.02 : 0.002) * speedUp);
   }
 
-  function statusFrame() {
+  // 原始位元組與韌體特徵 07 相同；statusFrame() 再解碼給網頁使用。
+  function statusBytes() {
     const d = prepared ? tof() : [0, 0, 0, 0];
     const b = new DataView(new ArrayBuffer(21));
     b.setUint8(0, 4);
@@ -116,10 +117,12 @@ export function createDemoPico(options: DemoOptions) {
     b.setUint16(7, d[0], true);
     d.forEach((mm, i) => b.setUint16(11 + 2 * i, mm, true));
     b.setUint8(19, prepared ? 15 : 0);
-    return decodeStatus(b);
+    return b;
   }
+  const statusFrame = () => decodeStatus(statusBytes());
 
-  function calibrationFrame() {
+  // 原始位元組與韌體特徵 08 相同。
+  function calibrationBytes() {
     const b = new DataView(new ArrayBuffer(33));
     b.setUint8(0, 2);
     b.setUint8(1, 4 | (calibUntil > simNow ? 8 : 0));
@@ -131,8 +134,9 @@ export function createDemoPico(options: DemoOptions) {
     b.setUint16(28, task.config.turn90Ms, true);
     b.setUint16(30, task.config.shiftMs, true);
     b.setUint8(32, stopCode);
-    return decodeCalibration(b);
+    return b;
   }
+  const calibrationFrame = () => decodeCalibration(calibrationBytes());
 
   function command(op: Operation, arg: number) {
     const front = () => forTask(tof()[0]);
@@ -198,6 +202,9 @@ export function createDemoPico(options: DemoOptions) {
         send: async (op: Operation, argument = 1) => { guard(); command(op, argument); },
         disconnect: () => link.drop(false),
         readCalibration: async () => { guard(); return calibrationFrame(); },
+        // 給 ROS 2 橋接模擬（ros2/sim/fake-pico.mjs）使用的原始特徵值。
+        readStatusBytes: () => { guard(); advance(); return new Uint8Array(statusBytes().buffer); },
+        readCalibrationBytes: () => { guard(); return new Uint8Array(calibrationBytes().buffer); },
       };
     },
     // 模擬藍牙中斷：Pico 端與韌體相同，任務中或已鎖定起點時以 link_lost 停車。
