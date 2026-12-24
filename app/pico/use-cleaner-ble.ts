@@ -1,6 +1,6 @@
 "use client";
 
-// Pico BLE 連線、輪詢、心跳、指令確認與自動重連。
+// Pico BLE、ROS 2 與模擬連線、輪詢、心跳、指令確認與自動重連。
 // 安全原則：
 // - 只有本頁開始（或繼續）的任務才送心跳；重連後不會自動恢復行駛。Pico 斷線時韌體會以 link_lost 停車。
 // - 停止／急停遇到 BLE 忙碌時，最多等 300 ms；仍忙就直接斷線，讓 Pico 因斷線停車。
@@ -11,6 +11,7 @@ import { BoardTracker, phaseInfo, type Geometry, type Heading, type TrackSample,
 
 export type Status = ReturnType<typeof decodeStatus>;
 export type Link = {
+  ros?: { simulated: boolean; ageMs(): number };
   initial: Status; deviceName: string;
   drainSamples?(): TrackSample[];
   spraying?(): boolean;
@@ -21,7 +22,7 @@ export type Opener = (disconnected: () => void, signal: AbortSignal) => Promise<
 
 export type LinkState = "idle" | "connecting" | "connected" | "reconnecting" | "paused" | "lost";
 export type LinkInfo = {
-  state: LinkState; deviceName: string; demo: boolean; attempt: number; nextRetryAt: number | null;
+  state: LinkState; deviceName: string; demo: boolean; ros: boolean; rosSimulated: boolean; attempt: number; nextRetryAt: number | null;
   rttMs: number | null; lastOkAt: number | null; connectedAt: number | null; drops: number; reconnects: number;
   failedReads: number;
 };
@@ -33,7 +34,7 @@ const retryDelays = [1000, 2000, 3000, 5000, 8000];
 const maxAttempts = 12;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const initialLink: LinkInfo = {
-  state: "idle", deviceName: "", demo: false, attempt: 0, nextRetryAt: null, rttMs: null,
+  state: "idle", deviceName: "", demo: false, ros: false, rosSimulated: false, attempt: 0, nextRetryAt: null, rttMs: null,
   lastOkAt: null, connectedAt: null, drops: 0, reconnects: 0, failedReads: 0,
 };
 
@@ -142,11 +143,11 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     pending.current = true;
     const timeout = window.setTimeout(() => {
       if (lifecycle.current !== controller) return;
-      lostRef.current("藍牙建立連線逾時。");
+      lostRef.current("建立連線逾時。");
     }, 15000);
     try {
       const current = await make(() => {
-        if (lifecycle.current === controller) lostRef.current("Pico 藍牙已斷線。");
+        if (lifecycle.current === controller) lostRef.current("Pico 或橋接已斷線。");
       }, controller.signal);
       if (controller.signal.aborted || document.hidden) { current.disconnect(); return false; }
       session.current = current;
@@ -158,7 +159,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
       if (session.current !== current) return false;
       const at = performance.now();
       setLink((l) => ({
-        ...l, state: "connected", deviceName: current.deviceName, attempt: 0, nextRetryAt: null,
+        ...l, state: "connected", rosSimulated: !!current.ros?.simulated, deviceName: current.deviceName, attempt: 0, nextRetryAt: null,
         connectedAt: at, lastOkAt: at, reconnects: l.reconnects + (reconnecting ? 1 : 0),
       }));
       attempt.current = 0;
@@ -242,7 +243,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
   });
 
   // 使用者要求的斷線：不再重連，並忘記裝置與金鑰。
-  const disconnect = useCallback((text = "已關閉 BLE 連線。") => {
+  const disconnect = useCallback((text = "已關閉連線。") => {
     window.clearTimeout(retryTimer.current);
     const current = session.current;
     session.current = null;
@@ -259,7 +260,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     note(text);
   }, [cancel, note]);
 
-  const connect = useCallback(async (make: Opener, demo: boolean, restoring = false) => {
+  const connect = useCallback(async (make: Opener, mode: boolean | "ros", restoring = false) => {
     if (pending.current || session.current || document.hidden) return false;
     tracker.current = new BoardTracker(geometry, startHeading);
     setTrack(undefined);
@@ -267,7 +268,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     opener.current = make;
     attempt.current = 0;
     setBusy(true);
-    setLink((l) => ({ ...l, state: "connecting", demo }));
+    setLink((l) => ({ ...l, state: "connecting", demo: mode === true, ros: mode === "ros", rosSimulated: false }));
     try {
       return await open(false);
     } catch (error) {
@@ -277,7 +278,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
         scheduleRetry();
         return false;
       }
-      const text = error instanceof Error ? error.message : "Pico 藍牙連線失敗。";
+      const text = error instanceof Error ? error.message : "Pico 連線失敗。";
       opener.current = null;
       setLink((l) => ({ ...l, state: "idle" }));
       setMessage(text);
@@ -311,21 +312,23 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
         const t1 = performance.now();
         rtt.current = rtt.current === null ? t1 - t0 : rtt.current * 0.8 + (t1 - t0) * 0.2;
         const smoothed = Math.round(rtt.current);
-        setLink((l) => ({ ...l, rttMs: smoothed, lastOkAt: t1 }));
+        // ROS 讀的是訂閱快取，不能把本機讀取耗時誤標成藍牙往返時間。
+        const age = current.ros?.ageMs();
+        setLink((l) => ({ ...l, rttMs: age === undefined ? smoothed : null, lastOkAt: t1 - (age ?? 0) }));
         running.current = next.active && running.current;
         apply(next);
         // 校正特徵約每 0.5 秒讀一次；行駛中不讀（韌體行駛中也不更新），避免拖慢心跳。
         if (!running.current && ++ticks.current % 3 === 0) await refreshCalibration(current);
       } catch {
         setLink((l) => ({ ...l, failedReads: l.failedReads + 1 }));
-        if (session.current === current) lostRef.current("BLE 回報中斷。");
+        if (session.current === current) lostRef.current("狀態回報中斷。");
       } finally {
         if (session.current === current) pending.current = false;
       }
     }, 160);
     function visibility() {
       if (document.hidden && opener.current) {
-        lostRef.current("已離開前景並中斷藍牙，請確認實機已停下。");
+        lostRef.current("已離開前景並中斷連線，請確認實機已停下。");
       } else if (!document.hidden && !session.current && opener.current && autoRef.current) {
         attempt.current = 0;
         scheduleRetry();
@@ -344,16 +347,20 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     };
   }, [apply, refreshCalibration, scheduleRetry]);
 
-  // 送出簽章指令並等待 Pico 回報結果；回傳是否被接受。
+  // 送出指令並等待 Pico 回報結果；回傳是否被接受。
   const issue = useCallback(async (op: Operation, argument = 1, label = "指令") => {
     const current = session.current;
     if (!current || !statusRef.current) return false;
     const stopping = op === operations.stop || op === operations.estop;
+    // GP14 未修復前，ROS 實機僅供隔離動力測距。停止和急停永遠可用。
+    if (current.ros && !current.ros.simulated && op !== operations.prepare && !stopping) return false;
     if (op === operations.resume && !running.current) return false;
     if (stopping) {
       running.current = false;
       if (userCommand.current) {
-        lostRef.current("有指令進行中，已直接斷線讓 Pico 停車。請確認機身已停止。", "danger");
+        // WebSocket 斷開不會直接中斷閘道的 BLE。先送出停止，再撤銷在途操作及心跳。
+        if (current.ros) void current.send(op, 1).catch(() => {});
+        lostRef.current("有指令進行中，已中斷連線。請確認機身已停止。", "danger");
         return false;
       }
     } else if (userCommand.current) {
@@ -371,7 +378,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
       if (session.current !== current) return false;
       if (pending.current) {
         if (stopping) {
-          lostRef.current("BLE 忙碌，已直接斷線讓 Pico 停車。請確認機身已停止。", "danger");
+          lostRef.current("通訊忙碌，已直接斷線。請確認機身已停止。", "danger");
           return false;
         }
         throw new Error("BLE occupied");
@@ -398,7 +405,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
             note(`${label}：被拒絕`, "warn");
           }
           if (stopping && (!next.accepted || !next.stopAck)) {
-            lostRef.current("停止寫入尚未確認，已斷線。請用機身急停確認停止。", "danger");
+            lostRef.current("停止寫入尚未確認，已斷線。請用獨立斷電裝置確認停止。", "danger");
             return false;
           }
           if (!next.active && !stopping) await refreshCalibration(current);
@@ -407,7 +414,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
         }
         await sleep(45);
       }
-      throw new Error("No BLE result");
+      throw new Error("No Pico result");
     } catch {
       if (session.current === current) lostRef.current(`${label}未獲 Pico 確認，已中斷連線。`, "danger");
       return false;

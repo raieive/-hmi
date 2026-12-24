@@ -1,6 +1,6 @@
 # 水洗黑板清潔機器人｜網頁控制台
 
-目前使用 `zigzag-console` 分支。對應 [Pico W 韌體庫](https://github.com/raieive/-/tree/main)。先讀 [操作與測試](docs/Z字控制台續作.md) 和 [實機檢查表](https://github.com/raieive/-/blob/main/docs/實機檢查表.md)。下方舊版說明與 HANDOFF.md 的初版紀錄僅供追溯。
+目前使用 `ros2-bridge` 分支。請先讀 [ROS 2 控制台與測試](docs/ROS2.md) 和 [對應的韌體與橋接說明](https://github.com/raieive/-/blob/ros2-bridge/ros2/README.md)。下方舊版說明與 HANDOFF.md 僅供追溯。
 
 ## 先看介面
 
@@ -12,10 +12,10 @@
 
 ```sh
 npm ci
-npm run dev -- --hostname 127.0.0.1 --port 39121
+npm run dev -- --hostname 127.0.0.1 --port 39122
 ```
 
-用 Chrome 開啟 [本機控制台](http://127.0.0.1:39121/)。首頁直接透過 Web Bluetooth 連線，無須啟動舊版 USB 或 ROS 2 橋接服務。
+用 Chrome 開啟 [本機控制台](http://127.0.0.1:39122/)。使用閘道時選「透過 ROS 2 連線」，網頁不需要金鑰。不要同時使用 Web Bluetooth。以下步驟只適用於直接藍牙模式。
 
 1. 曾有上電馬達持續轉動的回報。先隔離馬達及水泵動力，確認獨立斷電。先使用模擬或「只測距」，不要帶載試跑。
 2. 初次選取韌體庫的 `private/ble-auto-key.bin`，再按「連線到 Pico」選擇配套 UF2 的 Pico W。不要把檔案複製到本庫或 public 目錄。配對檔不需輸入文字代碼。

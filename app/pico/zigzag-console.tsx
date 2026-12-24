@@ -14,6 +14,7 @@ import {
   batteryState, flowSteps, formatDuration, formatMm, frontClear, lanesArg, missionSteps, phaseInfo,
   picoValues, resumeBlockers, settingsDiff, sprayEstimate, startBlockers, startHints, triggerMm,
 } from "./timed-logic";
+import { openRosLink, rosUrl } from "./ros-link";
 import { useCleanerBle, type LinkInfo } from "./use-cleaner-ble";
 
 const linkLabels: Record<LinkInfo["state"], string> = {
@@ -48,7 +49,8 @@ export default function ZigzagConsole() {
     shiftMs: calibration.shiftMs, segmentMs: calibration.segmentMs } : null;
   const written = !!pico && settingsDiff(settings, pico).length === 0;
   const online = status !== undefined && link.state === "connected";
-  const sure = online && !status.estop && confirmId === link.connectedAt;
+  const rangingOnly = link.ros && !link.rosSimulated;
+  const sure = !rangingOnly && online && !status.estop && confirmId === link.connectedAt;
   const locked = sure && originId === link.connectedAt && status.origin;
   const idle = online && !ble.busy && !status.busy && !status.active && !calibration?.driving;
   const mission = {
@@ -56,7 +58,7 @@ export default function ZigzagConsole() {
     driving: !!calibration?.driving, calibrated: !!status?.calibrated, written, confirmed: sure,
     prepared: !!status?.prepared, origin: locked, stopAck: !!status?.stopAck, frontMm: status?.frontMm ?? 0,
   };
-  const blockers = startBlockers(mission);
+  const blockers = rangingOnly ? ["實機行駛已鎖定，請使用「只測距」"] : startBlockers(mission);
   const steps = missionSteps(mission);
   const resumeWhy = status ? resumeBlockers(status) : [];
   const phase = status?.phase ?? "idle";
@@ -115,7 +117,7 @@ export default function ZigzagConsole() {
 
   async function closeLink() {
     ble.disconnect();
-    if (!link.demo) {
+    if (!link.demo && !link.ros) {
       setPairNote("已中斷連線，暫停自動連線。");
       try {
         const record = await profile();
@@ -165,11 +167,11 @@ export default function ZigzagConsole() {
     <header className="topbar">
       <div>
         <p className="product">水洗黑板清潔機器人・ToF＋時間 Z 字模式</p>
-        <h1>{link.demo && link.state !== "idle" ? "Z 字清洗模擬" : "實機控制台"}</h1>
+        <h1>{(link.demo || link.rosSimulated) && link.state !== "idle" ? "Z 字清洗模擬" : "實機控制台"}</h1>
       </div>
       <div className="zz-top-right">
         <span className={`zz-link-pill ${link.state}`} role="status" aria-live="polite">
-          <span className="dot" />{linkLabels[link.state]}{link.demo && link.state !== "idle" ? "（模擬）" : ""}
+          <span className="dot" />{linkLabels[link.state]}{(link.demo || link.rosSimulated) && link.state !== "idle" ? "（模擬）" : ""}
         </span>
         <nav className="pico-links" aria-label="其他工具">
           <a className="view-link" href="/pico/ble">硬體診斷</a>
@@ -180,7 +182,12 @@ export default function ZigzagConsole() {
 
     {!showConsole && <section className="card zz-connect" aria-labelledby="zz-connect-title">
       <h2 id="zz-connect-title">連線到 Pico</h2>
-      <p>第一次使用請選取 ble-auto-key.bin，再授權 Pico W。配對保存在此瀏覽器，請使用自己的電腦。</p>
+      <div className="zz-row">
+        <button type="button" className="primary" disabled={!loaded || selecting || ble.busy}
+          onClick={() => void connect(openRosLink, "ros")}><Icon name="link"/>透過 ROS 2 連線（{rosUrl}）</button>
+      </div>
+      <p>請先啟動橋接節點與 Windows 閘道。透過 ROS 2 連線時，網頁不用選配對檔。</p>
+      <p>若要改用藍牙直連，請先關閉閘道，首次選取 ble-auto-key.bin 並授權 Pico W。</p>
       <div className="zz-row">
         <input ref={file} type="file" accept=".bin" hidden aria-label="配對檔" onChange={e=>void selectFile(e.currentTarget)}/>
         <button disabled={!loaded || selecting || ble.busy} onClick={()=>file.current?.click()}>
@@ -202,6 +209,9 @@ export default function ZigzagConsole() {
     </section>}
 
     {showConsole && <>
+      {rangingOnly && <p className="card zz-card" role="alert">
+        GP14 急停尚未修復。請先隔離馬達與水泵動力。ROS 2 實機僅開放測距、停止與急停指令。
+      </p>}
       <section className={`zz-safety ${info.tone}`} aria-label="安全操作">
         <div className="zz-safety-state">
           <span className="zz-phase-label">{online ? info.label : linkLabels[link.state]}</span>
@@ -210,9 +220,9 @@ export default function ZigzagConsole() {
         </div>
         <div className="zz-safety-actions">
           {status?.phase === "blocked" && status.active &&
-            <button type="button" className="primary" disabled={ble.busy || resumeWhy.length > 0}
+            <button type="button" className="primary" disabled={rangingOnly || ble.busy || resumeWhy.length > 0}
               title={resumeWhy.join("；")} onClick={() => void ble.issue(operations.resume, 1, "繼續")}>繼續</button>}
-          {status?.estop && <button type="button" disabled={!online || ble.busy || status.active}
+          {status?.estop && <button type="button" disabled={rangingOnly || !online || ble.busy || status.active}
             onClick={() => void ble.issue(operations.reset, 1, "解除急停")}>解除急停</button>}
           <button type="button" disabled={!online} onClick={stop}><Icon name="stop"/>停止清洗</button>
           <button type="button" className="emergency" disabled={!online} onClick={estop}><Icon name="alert"/>緊急停止</button>
@@ -282,9 +292,9 @@ export default function ZigzagConsole() {
             <ol className="zz-steps">
               {steps.map((s, i) => <li key={s.key} className={s.state}><span className="zz-step-no">{s.state === "done" ? "✓" : i + 1}</span>{s.label}</li>)}
             </ol>
-            <label className="zz-check"><input type="checkbox" checked={sure} disabled={!idle || !!status?.estop}
+            <label className="zz-check"><input type="checkbox" checked={sure} disabled={rangingOnly || !idle || !!status?.estop}
               onChange={(e) => { confirm(e.currentTarget.checked ? link.connectedAt : null); lock(null); }} />
-              {link.demo ? "模擬安全確認（不會連接實機）" : "安全繩已固定、下方淨空、機身已放在黑板上且水已補滿"}</label>
+              {link.demo || link.rosSimulated ? "模擬安全確認（不會連接實機）" : rangingOnly ? "實機行駛已鎖定" : "安全繩已固定、下方淨空、機身已放在黑板上且水已補滿"}</label>
             <div className="zz-row">
               <button type="button" disabled={!idle || !sure || status.estop || !zigzag}
                 onClick={() => { lock(null); void ble.issue(operations.prepare, 1, "準備感測器"); }}><Icon name="scan"/>準備</button>
@@ -311,12 +321,12 @@ export default function ZigzagConsole() {
         <aside className="zz-side">
           <section className="card zz-card" aria-labelledby="zz-link-title">
             <div className="zz-card-head">
-              <h2 id="zz-link-title"><Icon name="bluetooth"/>藍牙連線</h2>
+              <h2 id="zz-link-title"><Icon name={link.ros ? "link" : "bluetooth"}/>{link.ros ? "ROS 2 連線" : link.demo ? "模擬連線" : "藍牙連線"}</h2>
               <span className={`zz-chip ${link.state === "connected" ? "ok" : link.state === "lost" ? "danger" : "warn"}`}>{linkLabels[link.state]}</span>
             </div>
             <dl className="zz-kv">
               <div><dt>裝置</dt><dd>{link.deviceName || "—"}</dd></div>
-              <div><dt>回應時間</dt><dd>{link.rttMs !== null && online ? `${link.rttMs} ms` : "—"}</dd></div>
+              {link.ros ? <div><dt>橋接</dt><dd>{rosUrl}</dd></div> : <div><dt>回應時間</dt><dd>{link.rttMs !== null && online ? `${link.rttMs} ms` : "—"}</dd></div>}
               <div><dt>上次更新</dt><dd>{link.lastOkAt !== null ? `${((clock.now - link.lastOkAt) / 1000).toFixed(1)} 秒前` : "—"}</dd></div>
               <div><dt>已連線</dt><dd>{link.connectedAt !== null ? formatDuration(clock.now - link.connectedAt) : "—"}</dd></div>
               <div><dt>斷線次數</dt><dd>{link.drops}</dd></div>
@@ -349,7 +359,7 @@ export default function ZigzagConsole() {
           </section>
 
           <DriveSettingsPanel store={store} save={save} calibration={calibration} issue={ble.issue}
-            canAct={idle && !status.estop && zigzag} />
+            canAct={!rangingOnly && idle && !status.estop && zigzag} />
           <GeometryPanel store={store} save={save} track={track} locked={!!status?.active} />
 
           <section className="card zz-card" aria-labelledby="zz-log-title">

@@ -21,6 +21,8 @@ test("home shows the zigzag console's connect step before any Pico is linked", a
   assert.match(html, /連線到 Pico/);
   assert.match(html, /模擬模式（不接 Pico）/);
   assert.match(html, /選取配對檔/);
+  assert.match(html, /透過 ROS 2 連線/);
+  assert.match(html, /ws:\/\/localhost:9090/);
   assert.doesNotMatch(html, /type="password"|64 碼/);
   assert.match(html, /未連線/);
   // 未連線前不顯示任何行駛指令。

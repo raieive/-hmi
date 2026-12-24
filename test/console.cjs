@@ -2,6 +2,7 @@
 // 本檔使用 Node CommonJS，以 NODE_PATH 載入測試機上的 Playwright。
 /* eslint @typescript-eslint/no-require-imports: "off" */
 const assert = require("node:assert/strict");
+const consoleUrl = process.env.CLEANER_TEST_URL || "http://127.0.0.1:39122/";
 const {chromium} = require("playwright");
 const path = require("node:path");
 function fakePico() {
@@ -72,7 +73,7 @@ function fakePico() {
     const errors=[];
     page.on("pageerror",e=>errors.push(e.message));
     await page.addInitScript(()=>Object.defineProperty(navigator,"bluetooth",{value:undefined}));
-    await page.goto("http://127.0.0.1:39121/",{timeout:18000});
+    await page.goto(consoleUrl,{timeout:18000});
     const button=name=>page.getByRole("button",{name,exact:true});
     const click=async name=>button(name).click({timeout:8000});
     const screenshot=async name=>page.screenshot({path:path.join(__dirname,name+".png")});
@@ -131,7 +132,7 @@ function fakePico() {
     mockPage.setDefaultTimeout(10000);
     mockPage.on("pageerror",e=>errors.push(e.message));
     await mockPage.addInitScript(fakePico);
-    await mockPage.goto("http://127.0.0.1:39121/");
+    await mockPage.goto(consoleUrl);
     const action=name=>mockPage.getByRole("button",{name,exact:true}).click();
     await mockPage.waitForFunction(()=>!document.querySelector(".zz-connect button")?.disabled);
     await mockPage.locator('input[type="file"]').setInputFiles({
@@ -166,6 +167,39 @@ function fakePico() {
     assert.deepEqual(await mockPage.evaluate(()=>window.mock.commands),[]);
     await action("忘記配對");
     console.log("PASS: mock connection, power cycle, reload, pause and forget");
+    // 模擬一台非 fake-pico 的 ROS 裝置。攔截本機 WebSocket，不操作實體閘道。
+    const ros = await browser.newPage();
+    await ros.addInitScript(()=>Object.defineProperty(navigator,"bluetooth",{value:undefined}));
+    const actions=[];
+    await ros.routeWebSocket("ws://localhost:9090/", socket=>{
+      const pub=(topic,msg)=>socket.send(JSON.stringify({op:"publish",topic:"/cleaner/"+topic,msg}));
+      const data=Buffer.alloc(21); data[0]=4; data[1]=132; data[19]=15;
+      const cal=Buffer.alloc(33); cal[0]=2; cal[25]=2;
+      socket.onMessage(raw=>{
+        const m=JSON.parse(raw);
+        if(m.op==="subscribe" && m.topic==="/cleaner/calibration_raw"){
+          pub("status",{link_state:"connected",device:"Pico W",operator_present:false});
+          pub("status_raw",{data:data.toString("base64")});
+          pub("calibration_raw",{data:cal.toString("base64")});
+        }else if(m.op==="call_service"){
+          actions.push(m.args.action);
+          data[1]=133; data[4]++; data[5]=1; data.writeUInt16LE(321,11);
+          pub("status_raw",{data:data.toString("base64")});
+          socket.send(JSON.stringify({op:"service_response",id:m.id,service:m.service,result:true,values:{accepted:true}}));
+        }else if(m.op==="publish") actions.push("heartbeat");
+      });
+    });
+    await ros.goto(consoleUrl);
+    const control=name=>ros.getByRole("button",{name,exact:true});
+    await control("透過 ROS 2 連線（ws://localhost:9090）").click();
+    await ros.getByText(/GP14 急停尚未修復/).waitFor();
+    for(const name of ["準備","鎖定起點","開始清洗","寫入 Pico"]) assert.ok(await control(name).isDisabled(),name);
+    await control("只測距").click();
+    await ros.getByText("321 mm",{exact:true}).first().waitFor();
+    await control("停止清洗").click();
+    await ros.getByText("停止清洗：Pico 已接受。",{exact:true}).waitFor();
+    assert.deepEqual(actions,["prepare","stop"]);
+    console.log("PASS: ROS ranging-only UI, no operator heartbeat");
     assert.deepEqual(errors,[]);
   }finally{await browser.close();}
 })().catch(e=>{console.error(e); process.exitCode=1;});
