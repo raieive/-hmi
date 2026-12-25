@@ -47,8 +47,9 @@ test("from the middle of the board it cleans both sides and finishes", () => {
   assert.equal(r.phase, "complete");
   assert.equal(r.firstPhase, "straight");
   assert.ok(r.phases.has("transit"), "一側清完後掉頭清另一側");
-  assert.ok(r.rows[0] <= 250, `清到上緣附近（最上 ${r.rows[0]}）`);
-  assert.ok(r.rows.at(-1) >= 750, `清到下緣附近（最下 ${r.rows.at(-1)}）`);
+  const reach = R / 2 + triggerMm + 25;  // 到邊時車身中心離框最近距離＋50 mm 取整容差。
+  assert.ok(r.rows[0] <= reach, `清到上緣附近（最上 ${r.rows[0]}）`);
+  assert.ok(r.rows.at(-1) >= H - reach, `清到下緣附近（最下 ${r.rows.at(-1)}）`);
   assert.ok(r.minFront > 0, "前進時不撞邊框");
   assert.equal(r.sprayOutsideStraight, false);
 });
@@ -77,6 +78,6 @@ test("without side ToF it falls back to try-right-then-turn-around", () => {
   assert.equal(r.phase, "complete");
 });
 
-test("trigger distance is 12 cm", () => {
-  assert.equal(triggerMm, 120);
+test("trigger distance is 18 cm", () => {
+  assert.equal(triggerMm, 180);
 });

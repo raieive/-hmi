@@ -49,7 +49,7 @@
 | `zigzag-task.ts` | 韌體 `timed_cleaning_task.h` 的 TypeScript 鏡像，**兩邊必須同步** |
 | `demo-link.ts` | 模擬 Pico，產生真實格式的位元組封包，介面與真的連線一樣 |
 | `board-map.tsx` | SVG 黑板地圖：覆蓋區域、路徑、機身、ToF 射線、滑鼠十字線 |
-| `front-trace.tsx` | 前方 ToF 30 秒走勢圖，附 120 mm 門檻線 |
+| `front-trace.tsx` | 前方 ToF 30 秒走勢圖，附 180 mm 門檻線 |
 | `drive-settings.tsx` | `DriveSettingsPanel`（行駛校正、寫入 Pico）與 `GeometryPanel`（黑板與機身尺寸） |
 | `settings-store.ts` | 設定存 localStorage（key `cleaner-zigzag-settings`），用 `useSyncExternalStore` 讀取 |
 | `auto-ble-controls.tsx`、`timed-settings.tsx`、`calibration-panel.tsx`、`usb-peripherals.tsx`、`ble/page.tsx` | 舊介面留下的檔案，首頁已不使用。`ble/page.tsx` 是舊的 `/pico/ble` 路由，還在引用其他幾個舊元件，所以要刪就把這條路由一起刪。`auto-ble-controls.tsx` 只補了新階段的標籤，讓 `Record` 型別能通過 |
@@ -74,7 +74,7 @@
   - 每行上限 × 100 ms，見 `laneArg`。
 - **方向**：`estimatePosition` 用螢幕座標的車頭方向。四顆感測器相對車頭的角度是前 0°、後 180°、左 270°、右 90°。
 - **ToF 讀值**：`0` 代表沒有讀值，`0xFFFF` 代表超出量程（畫面顯示 FAR）。`0xFFFF` 不能當成距離參與計算。
-- **門檻**：前方 ≤ 120 mm（`triggerMm`）為到邊。韌體與網頁兩邊都是這個值，改的話兩邊一起改。
+- **門檻**：前方 ≤ 180 mm（`triggerMm`）為到邊。韌體與網頁兩邊都是這個值，改的話兩邊一起改。
 - **啟動條件**（`startBlockers`）：只要求前方有讀值。車頭貼邊可以出發，由韌體的起步搜尋處理。`startHints` 會提示離邊太近、轉向可能擦邊（`swingMarginMm = 43`）。
 - **BLE 指令編號是沿用的**：`16` 現在代表「設定換行時間」，`15` 是「設定轉 90°」。Z 字模式由校正封包 [25] = 2 判斷（`calibration.zigzag`）。完整表格見韌體倉庫的 `HANDOFF.md`。
 - 數字輸入用 `NumberField`：打字時只更新草稿字串，失焦或按 Enter 才寫入設定，避免打到一半就被夾值。

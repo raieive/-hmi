@@ -1,7 +1,7 @@
 // ToF＋時間 Z 字模式控制台的純邏輯（不依賴 React，可直接用 node --test 測試）。
 // 數值與韌體 timed_cleaning_task.h、auto_main.cpp（CLEANER_TIMED_MODE）一致。
 
-export const triggerMm = 120;       // 前方 ≤ 120 mm 視為到邊（TimedCleaningTask::trigger_mm，2026-12-21 由 200 改為 120）。
+export const triggerMm = 180;       // 前方 ≤ 180 mm 視為到邊（TimedCleaningTask::trigger_mm，2026-12-21 由 200 改為 120，2026-12-25 改為 180）。
 export const farMm = 0xffff;        // 通訊正常但超出量程，行駛判斷視為淨空。
 export const maxLanes = 64;         // BleCleaningTask::max_segments。
 export const batteryRange = { min: 8000, max: 17500 } as const;
