@@ -284,7 +284,7 @@ export default function ZigzagConsole() {
                 className={(step.phases as readonly string[]).includes(phase) && status?.active ? "on" : ""}>{step.key === "shift" ? `換行 ${store.geometry.shiftMm / 10} cm` : step.label}</li>)}
             </ol>
             <p className="zz-note">到邊（前方 ≤ {triggerMm / 10} cm）→ 轉 90° → 換行 {store.geometry.shiftMm / 10} cm → 同方向再轉 90° → 往回清；
-              下一次到邊改向另一側轉。一側清到底後掉頭沿邊回程，再清出發點另一側，兩趟的清洗區域可能重疊。</p>
+              下一次到邊改向另一側轉。每個動作之間停車 1 秒，方便觀察。一側清到底後掉頭沿邊回程，再清出發點另一側，兩趟的清洗區域可能重疊。</p>
           </section>
 
           <section className="card zz-card" aria-labelledby="zz-mission-title">

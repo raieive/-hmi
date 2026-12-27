@@ -1,7 +1,7 @@
 // Z 字任務（app/pico/zigzag-task.ts，韌體 timed_cleaning_task.h 的 TypeScript 版本）在虛擬黑板上的整體行為。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cycleMs, TimedTask, triggerMm } from "../app/pico/zigzag-task.ts";
+import { cycleMs, pauseMs, TimedTask, triggerMm } from "../app/pico/zigzag-task.ts";
 
 const W = 2000, H = 1000, R = 210, speed = 150;  // mm、mm/s；換行 1400 ms ≈ 210 mm。
 
@@ -22,12 +22,16 @@ function run({ x, y, angle, sides = true, back = true, maxMs = 15 * 60 * 1000 })
   const firstPhase = task.phase;
   const rows = new Set(), phases = new Set();
   let minFront = Infinity, sprayOutsideStraight = false;
+  let moved = false, stopFrom = 0, minPause = Infinity;  // 兩個動作之間最短的停車時間。
   while (now < maxMs && !["complete", "blocked", "fault"].includes(task.phase)) {
     now += cycleMs;
     const d = read();
     const motion = task.step(now, d[0], d[2], d[3], stopped);
     phases.add(task.phase);
     if (task.spray(now) && task.phase !== "straight") sprayOutsideStraight = true;
+    if (motion !== "stop" && stopped && moved) minPause = Math.min(minPause, now - stopFrom);
+    if (motion !== "stop") moved = true;
+    if (motion === "stop" && !stopped) stopFrom = now;
     stopped = motion === "stop";
     if (motion === "forward") {
       const rad = (angle * Math.PI) / 180;
@@ -39,7 +43,7 @@ function run({ x, y, angle, sides = true, back = true, maxMs = 15 * 60 * 1000 })
     else if (motion === "left") angle -= (90 / 1000) * cycleMs;
     else angle = Math.round(angle / 90) * 90;
   }
-  return { phase: task.phase, firstPhase, rows: [...rows].sort((a, b) => a - b), phases, minFront, sprayOutsideStraight, now };
+  return { phase: task.phase, firstPhase, rows: [...rows].sort((a, b) => a - b), phases, minFront, sprayOutsideStraight, minPause, now };
 }
 
 test("from the middle of the board it cleans both sides and finishes", () => {
@@ -80,4 +84,11 @@ test("without side ToF it falls back to try-right-then-turn-around", () => {
 
 test("trigger distance is 18 cm", () => {
   assert.equal(triggerMm, 180);
+});
+
+test("at the edges every action is separated by a 1 s stop", () => {
+  const r = run({ x: 900, y: 550, angle: 0 });
+  assert.equal(r.phase, "complete");
+  assert.equal(pauseMs, 1000);
+  assert.ok(Number.isFinite(r.minPause) && r.minPause >= pauseMs && r.minPause < pauseMs + 2 * cycleMs, `最短停頓 ${r.minPause} ms`);
 });

@@ -1,7 +1,8 @@
 // ToF＋時間 Z 字任務：韌體 timed_cleaning_task.h 的 TypeScript 版本，行為須與 C++ 一致。
 // 模擬模式（demo-link.ts）與測試（tests/zigzag-task.test.mjs）共用。此檔不 import 其他模組，可直接用 node --test 載入。
 
-export const triggerMm = 180, settleMs = 240, straightLimitMs = 180000, cycleMs = 40;
+// pauseMs：到邊流程每個動作之間停車觀察 1 秒（TimedCleaningTask::pause_ms）；轉彎後重測也停這麼久。
+export const triggerMm = 180, pauseMs = 1000, settleMs = pauseMs, straightLimitMs = 180000, cycleMs = 40;
 export type Motion = "stop" | "forward" | "right" | "left";
 export const phaseCode = {
   idle: 0, straight: 1, right: 2, checkRight: 3, left: 4, checkLeft: 5, blocked: 6, complete: 7, fault: 8,
@@ -24,6 +25,7 @@ export class TimedTask {
   private searchQuarters = 0;
   private since = 0;
   private movingSince = 0;
+  private hold = false;  // 目前階段開始前的停頓尚未結束。
 
   valid() { return this.config.turn90Ms > 0 && this.config.shiftMs > 0; }
 
@@ -58,14 +60,22 @@ export class TimedTask {
     if (next === "straight") this.movingSince = now;
     this.phase = next;
     this.since = now;
+    this.hold = false;
   }
 
-  private turn(next: SimPhase, purpose: Purpose, now: number) {
+  // pause：從行進中直接轉彎時先停 pauseMs（轉彎後的重測已含停頓，不再重複）。
+  private turn(next: SimPhase, purpose: Purpose, now: number, pause = false) {
     this.purpose = purpose;
     this.enter(next, now);
+    this.hold = pause;
   }
 
   step(now: number, front: number, left: number, right: number, stopped: boolean): Motion {
+    if (this.hold) {  // 動作前停 1 秒，計時從停頓結束後開始。
+      if (now - this.since < pauseMs) return "stop";
+      this.hold = false;
+      this.since = now;
+    }
     const elapsed = now - this.since;
     const c = this.config;
     switch (this.phase) {
@@ -82,7 +92,7 @@ export class TimedTask {
           if (left <= triggerMm && right <= triggerMm) { this.enter("blocked", now); return "stop"; }
           this.turnRight = right >= left;
         }
-        this.turn(this.turnRight ? "right" : "left", "first", now);
+        this.turn(this.turnRight ? "right" : "left", "first", now, true);
         return "stop";
       }
       case "right": case "left": case "secondRight": case "secondLeft": case "around": {
@@ -102,7 +112,7 @@ export class TimedTask {
       case "shift":
         if (!front) break;
         if (front <= triggerMm || elapsed >= c.shiftMs) {
-          this.turn(this.turnRight ? "secondRight" : "secondLeft", "second", now);
+          this.turn(this.turnRight ? "secondRight" : "secondLeft", "second", now, true);
           return "stop";
         }
         return "forward";
@@ -154,7 +164,7 @@ export class TimedTask {
   private startSecondSweep(now: number) {
     this.sweep = 1;
     this.turnRight = !this.turnRight;
-    this.turn(this.turnRight ? "secondRight" : "secondLeft", "enterRow", now);
+    this.turn(this.turnRight ? "secondRight" : "secondLeft", "enterRow", now, true);
   }
 
   resume(now: number, front: number, stopped: boolean) {
