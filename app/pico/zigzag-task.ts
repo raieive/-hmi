@@ -2,7 +2,7 @@
 // 模擬模式（demo-link.ts）與測試（tests/zigzag-task.test.mjs）共用。此檔不 import 其他模組，可直接用 node --test 載入。
 
 // pauseMs：到邊流程每個動作之間停車觀察 1 秒（TimedCleaningTask::pause_ms）；轉彎後重測也停這麼久。
-export const triggerMm = 180, pauseMs = 1000, settleMs = pauseMs, straightLimitMs = 180000, cycleMs = 40;
+export const triggerMm = 250, pauseMs = 1000, settleMs = pauseMs, straightLimitMs = 180000, cycleMs = 40;
 export type Motion = "stop" | "forward" | "right" | "left";
 export const phaseCode = {
   idle: 0, straight: 1, right: 2, checkRight: 3, left: 4, checkLeft: 5, blocked: 6, complete: 7, fault: 8,
@@ -29,7 +29,7 @@ export class TimedTask {
 
   valid() { return this.config.turn90Ms > 0 && this.config.shiftMs > 0; }
 
-  // 出發時前方 ≤ 180 mm（起點貼著邊框）：先原地轉向淨空的方向，再開始直行。
+  // 出發時前方 ≤ 250 mm（起點貼著邊框）：先原地轉向淨空的方向，再開始直行。
   start(lanes: number, now: number, front = 0, back = 0, left = 0, right = 0) {
     if (!this.valid() || lanes < 1 || lanes > 64) return false;
     this.completed = 0;

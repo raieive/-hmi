@@ -82,8 +82,8 @@ test("without side ToF it falls back to try-right-then-turn-around", () => {
   assert.equal(r.phase, "complete");
 });
 
-test("trigger distance is 18 cm", () => {
-  assert.equal(triggerMm, 180);
+test("trigger distance is 25 cm", () => {
+  assert.equal(triggerMm, 250);
 });
 
 test("at the edges every action is separated by a 1 s stop", () => {
