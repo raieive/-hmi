@@ -50,6 +50,12 @@ async function run() {
       });
     }
     assert.equal(reports.at(-1).active,true);
+    // 2026-12-28：實機藍牙較慢時，開始後橋接曾誤判操作者心跳中斷而自行停車。持續 3 秒必須仍在行駛。
+    const startedAt = reports.length;
+    await page.waitForTimeout(3000);
+    const during = reports.slice(startedAt);
+    assert.ok(during.length >= 5 && during.every(r => r.active && r.operator_present),
+      `開始後 3 秒內停車或操作者消失：${JSON.stringify(during.map(r => [r.active, r.operator_present, r.stop_reason_text]).slice(-5))}`);
     const firstBeat = sent.findIndex(m => m.op==="publish" && m.topic==="/cleaner/heartbeat");
     assert.ok(firstBeat>=0 && firstBeat < sent.findIndex(m=>m.args?.action==="start"));
     assert.ok(reports.some(m=>m.operator_present));

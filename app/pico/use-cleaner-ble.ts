@@ -367,10 +367,14 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     }
     userCommand.current = true;
     setBusy(true);
+    // 2026-12-28：ROS 實機的開始／繼續含 BLE 往返與等待序號，常超過橋接的 0.6 秒操作者逾時；
+    // 一般輪詢在指令期間暫停，因此由操作者這次的明確要求持續送心跳，直到指令結束。
+    const keepAlive = current.ros && (op === operations.startSegments || op === operations.resume) ?
+      window.setInterval(() => { void current.send(operations.heartbeat).catch(() => {}); }, 160) : undefined;
     // 逾時涵蓋整個 GATT 交易，包含等待讀取、簽章、寫入及回覆。
     const timeout = window.setTimeout(() => {
       if (session.current === current) lostRef.current(`${label}逾時，已中斷連線。請確認機身已停止。`, "danger");
-    }, stopping ? 300 : op === operations.prepare ? 9000 : 5000);
+    }, stopping ? (current.ros ? 1500 : 300) : op === operations.prepare ? 9000 : 5000);  // ROS 停止含藍牙往返，給 1.5 秒。
     try {
       const waitUntil = performance.now() + (stopping ? 300 : 500);
       while (pending.current && performance.now() < waitUntil) await sleep(20);
@@ -419,6 +423,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
       return false;
     } finally {
       window.clearTimeout(timeout);
+      window.clearInterval(keepAlive);
       if (session.current === current) {
         userCommand.current = false;
         setBusy(false);

@@ -100,7 +100,7 @@ export const openRosLink: Opener = (disconnected, signal) => new Promise<Link>((
       const timer = setTimeout(() => {
         calls.delete(id);
         fail(new Error("ROS 2 指令逾時。"));
-      }, stopping ? 300 : op === operations.prepare ? 8800 : 4800);
+      }, stopping ? 1400 : op === operations.prepare ? 8800 : 4800);  // 停止經藍牙往返，實機約需數百 ms。
       calls.set(id, { resolve: ok, reject: fail, timer });
       try {
         transmit({ op: "call_service", id, service: command, type: "cleaner_interfaces/srv/CleanerCommand",
