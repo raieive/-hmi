@@ -17,7 +17,7 @@ export function createDemoPico(options: DemoOptions) {
   let simNow = 0, lastReal = 0, speedUp = 1;
   let duty = 100, prepared = false, active = false, origin = false, estop = false, stopAck = true;
   let sequence = 0, accepted = false, stopCode = 0, calibSeq = 0, battery = 12300;
-  let calibUntil = 0, calibMotion: Motion = "stop";
+  let calibUntil = 0, calibMotion: Motion | "backward" = "stop";
   let remainder = 0, lastHeartbeat = 0, connected = false;
   let onDrop: (() => void) | null = null;
   // 10× 時兩次網頁輪詢相隔約 40 個模擬週期，保留中間的轉向與路徑。
@@ -52,11 +52,11 @@ export function createDemoPico(options: DemoOptions) {
     stopAck = true;
   }
 
-  function move(motion: Motion, dt: number) {
-    if (motion === "forward") {
-      const rad = (angle * Math.PI) / 180;
-      x += Math.cos(rad) * speedMmS() * dt / 1000;
-      y += Math.sin(rad) * speedMmS() * dt / 1000;
+  function move(motion: Motion | "backward", dt: number) {
+    if (motion === "forward" || motion === "backward") {
+      const rad = (angle * Math.PI) / 180, sign = motion === "backward" ? -1 : 1;
+      x += sign * Math.cos(rad) * speedMmS() * dt / 1000;
+      y += sign * Math.sin(rad) * speedMmS() * dt / 1000;
       const half = g.robotW / 2;
       x = Math.min(g.boardW - half, Math.max(half, x));
       y = Math.min(g.boardH - half, Math.max(half, y));
@@ -173,9 +173,11 @@ export function createDemoPico(options: DemoOptions) {
         case operations.setTurn180: task.config.shiftMs = 20 * arg; ok = true; break;  // Z 字：換行時間。
         case operations.setDuty: duty = arg; ok = true; break;
         case operations.calibTurnRight: case operations.calibTurnLeft: case operations.calibDrive:
-          if (stopAck && !estop) {
-            calibMotion = op === operations.calibTurnRight ? "right" : op === operations.calibTurnLeft ? "left" : "forward";
-            calibUntil = simNow + (op === operations.calibDrive ? 100 : 20) * arg;
+        case operations.calibReverse:
+          if (!active && !estop) {  // 與韌體相同：重送時先停再動，所以行進中也接受。
+            calibMotion = op === operations.calibTurnRight ? "right" : op === operations.calibTurnLeft ? "left" :
+              op === operations.calibReverse ? "backward" : "forward";
+            calibUntil = simNow + (op === operations.calibDrive || op === operations.calibReverse ? 100 : 20) * arg;
             ok = true;
           }
           break;

@@ -9,6 +9,7 @@ import BoardMap from "./board-map";
 import { createDemoPico, type DemoPico } from "./demo-link";
 import { DriveSettingsPanel, GeometryPanel } from "./drive-settings";
 import FrontTrace from "./front-trace";
+import KeyboardDrive from "./keyboard-drive";
 import { useSettingsStore } from "./settings-store";
 import {
   batteryState, flowSteps, formatDuration, formatMm, frontClear, lanesArg, missionSteps, phaseInfo,
@@ -316,6 +317,9 @@ export default function ZigzagConsole() {
             <h2 id="zz-trace-title">前方 ToF 走勢</h2>
             <FrontTrace samples={ble.history} now={clock.now} />
           </section>
+
+          <KeyboardDrive issue={ble.issue} dutyPercent={calibration?.zigzag ? calibration.dutyPercent : null}
+            allowed={online && zigzag && !status.estop && !status.active} />
         </div>
 
         <aside className="zz-side">

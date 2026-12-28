@@ -6,6 +6,7 @@ export const operations = {
   heartbeat: 5, stop: 6, estop: 7, reset: 8, calibDrive: 13,
   // ToF＋時間模式（韌體 CLEANER_TIMED_MODE）專用：
   setSegment: 14, setTurn90: 15, setTurn180: 16, setDuty: 17, calibTurnRight: 18, calibTurnLeft: 19,
+  calibReverse: 20,  // 後退 × 100 ms（1～30），鍵盤遙控用。
 } as const;
 // 校正前進時間上限：30 × 100 ms = 3 秒（與韌體一致）。
 export const maxCalibDriveTenths = 30;
@@ -121,7 +122,8 @@ export async function signOperation(nonce: DataView, key: CryptoKey, op: Operati
   const valid = op === operations.startSegments ?
     Number.isInteger(argument) && argument >= 1 && argument <= maxSegments :
     op === operations.setTofMask ? Number.isInteger(argument) && argument >= 0 && argument <= allTof :
-    op === operations.calibDrive ? Number.isInteger(argument) && argument >= 1 && argument <= maxCalibDriveTenths :
+    op === operations.calibDrive || op === operations.calibReverse ?
+      Number.isInteger(argument) && argument >= 1 && argument <= maxCalibDriveTenths :
     op === operations.setSegment ? Number.isInteger(argument) && argument >= 0 && argument <= 255 :
     op === operations.setDuty ? Number.isInteger(argument) && argument >= 10 && argument <= 100 :
     op === operations.setTurn90 || op === operations.setTurn180 ||

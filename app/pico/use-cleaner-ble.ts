@@ -348,7 +348,8 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
   }, [apply, refreshCalibration, scheduleRetry]);
 
   // 送出指令並等待 Pico 回報結果；回傳是否被接受。
-  const issue = useCallback(async (op: Operation, argument = 1, label = "指令") => {
+  // quiet：鍵盤遙控等高頻重送使用，成功時不寫入訊息與事件紀錄，被拒絕仍記錄。
+  const issue = useCallback(async (op: Operation, argument = 1, label = "指令", quiet = false) => {
     const current = session.current;
     if (!current || !statusRef.current) return false;
     const stopping = op === operations.stop || op === operations.estop;
@@ -401,8 +402,10 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
           apply(next);
           running.current = next.active && !stopping && (running.current || (op === operations.startSegments && next.accepted));
           if (next.accepted) {
-            setMessage(`${label}：Pico 已接受。`);
-            note(`${label}：已接受`, stopping ? "warn" : "ok");
+            if (!quiet) {
+              setMessage(`${label}：Pico 已接受。`);
+              note(`${label}：已接受`, stopping ? "warn" : "ok");
+            }
           } else {
             setMessage(`${label}：Pico 拒絕。`);
             note(`${label}：被拒絕`, "warn");
@@ -411,7 +414,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
             lostRef.current("停止寫入尚未確認，已斷線。請用獨立斷電裝置確認停止。", "danger");
             return false;
           }
-          if (!next.active && !stopping) await refreshCalibration(current);
+          if (!next.active && !stopping && !quiet) await refreshCalibration(current);
           if (session.current !== current) return false;
           return next.accepted;
         }

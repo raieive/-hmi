@@ -305,3 +305,13 @@ summary { cursor: pointer; width: fit-content; font-weight: 700; }
   .zz-safety-actions { width: 100%; }
   .zz-safety-actions button { flex: 1 1 auto; }
 }
+
+/* 鍵盤遙控（keyboard-drive.tsx） */
+.zz-keys { display:grid; grid-template-columns:repeat(3, 56px); grid-template-rows:repeat(2, 56px); gap:6px; justify-content:center; margin:6px 0 10px; }
+.zz-keys > span { display:grid; place-items:center; border:1px solid var(--line); border-radius:10px; background:var(--surface);
+  font-weight:800; font-size:18px; color:var(--muted); box-shadow:0 2px 0 #17282314; user-select:none; }
+.zz-keys > span small { display:block; font-size:11px; font-weight:600; }
+.zz-keys > span.w { grid-column:2; grid-row:1; } .zz-keys > span.a { grid-column:1; grid-row:2; }
+.zz-keys > span.s { grid-column:2; grid-row:2; } .zz-keys > span.d { grid-column:3; grid-row:2; }
+.zz-keys > span.on { color:#fff; background:var(--green); border-color:var(--green); }
+.zz-keys.off > span { opacity:.45; }
