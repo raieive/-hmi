@@ -49,7 +49,7 @@ export default function ZigzagConsole() {
     shiftMs: calibration.shiftMs, segmentMs: calibration.segmentMs } : null;
   const written = !!pico && settingsDiff(settings, pico).length === 0;
   const online = status !== undefined && link.state === "connected";
-  const rangingOnly = link.ros && !link.rosSimulated;
+  const rangingOnly = false;  // 2026-12-28 解除 ROS 實機只測距鎖定（使用者已驗證網頁急停）。
   const sure = !rangingOnly && online && !status.estop && confirmId === link.connectedAt;
   const locked = sure && originId === link.connectedAt && status.origin;
   const idle = online && !ble.busy && !status.busy && !status.active && !calibration?.driving;
@@ -209,8 +209,8 @@ export default function ZigzagConsole() {
     </section>}
 
     {showConsole && <>
-      {rangingOnly && <p className="card zz-card" role="alert">
-        GP14 急停尚未修復。請先隔離馬達與水泵動力。ROS 2 實機僅開放測距、停止與急停指令。
+      {link.ros && !link.rosSimulated && <p className="card zz-card" role="alert">
+        ROS 2 實機模式：機身沒有實體急停，請隨時準備按「緊急停止」或切斷電源。
       </p>}
       <section className={`zz-safety ${info.tone}`} aria-label="安全操作">
         <div className="zz-safety-state">

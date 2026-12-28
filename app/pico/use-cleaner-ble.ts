@@ -352,8 +352,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
     const current = session.current;
     if (!current || !statusRef.current) return false;
     const stopping = op === operations.stop || op === operations.estop;
-    // GP14 未修復前，ROS 實機僅供隔離動力測距。停止和急停永遠可用。
-    if (current.ros && !current.ros.simulated && op !== operations.prepare && !stopping) return false;
+    // 2026-12-28：使用者已驗證網頁急停，ROS 實機開放完整流程（與藍牙直連相同的安全確認）。
     if (op === operations.resume && !running.current) return false;
     if (stopping) {
       running.current = false;
