@@ -80,7 +80,7 @@ test("maps all service actions, primes motion only on request and correlates rep
   const {link,ws} = await connect(t);
   const actions = {1:"prepare",2:"lock_origin",6:"stop",7:"estop",8:"reset",9:"start",10:"resume",
     11:"diagnose_front",12:"set_tof_mask",13:"calib_drive",14:"set_segment",15:"set_turn90",
-    16:"set_shift",17:"set_duty",18:"calib_turn_right",19:"calib_turn_left",20:"calib_reverse"};
+    16:"set_shift",17:"set_duty",18:"calib_turn_right",19:"calib_turn_left",20:"calib_reverse",21:"set_spray"};
   for (const op of Object.values(operations).filter(n=>n!==5)) {
     const arg = op===9 ? 12 : op===16 ? 50 : op===17 ? 60 : 1;
     const pending = link.send(op,arg);

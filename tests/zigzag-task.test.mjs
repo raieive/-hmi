@@ -21,14 +21,17 @@ function run({ x, y, angle, sides = true, back = true, maxMs = 15 * 60 * 1000 })
   assert.ok(task.start(64, now, d0[0], d0[1], d0[2], d0[3]));
   const firstPhase = task.phase;
   const rows = new Set(), phases = new Set();
-  let minFront = Infinity, sprayOutsideStraight = false;
+  let minFront = Infinity, sprayWhileStopped = false, sprayed = false, sprayTurning = false;
   let moved = false, stopFrom = 0, minPause = Infinity;  // 兩個動作之間最短的停車時間。
   while (now < maxMs && !["complete", "blocked", "fault"].includes(task.phase)) {
     now += cycleMs;
     const d = read();
     const motion = task.step(now, d[0], d[2], d[3], stopped);
     phases.add(task.phase);
-    if (task.spray(now) && task.phase !== "straight") sprayOutsideStraight = true;
+    const pumping = task.pump(now, motion !== "stop");
+    if (pumping && motion === "stop") sprayWhileStopped = true;
+    if (pumping) sprayed = true;
+    if (pumping && (motion === "left" || motion === "right")) sprayTurning = true;
     if (motion !== "stop" && stopped && moved) minPause = Math.min(minPause, now - stopFrom);
     if (motion !== "stop") moved = true;
     if (motion === "stop" && !stopped) stopFrom = now;
@@ -43,7 +46,7 @@ function run({ x, y, angle, sides = true, back = true, maxMs = 15 * 60 * 1000 })
     else if (motion === "left") angle -= (90 / 1000) * cycleMs;
     else angle = Math.round(angle / 90) * 90;
   }
-  return { phase: task.phase, firstPhase, rows: [...rows].sort((a, b) => a - b), phases, minFront, sprayOutsideStraight, minPause, now };
+  return { phase: task.phase, firstPhase, rows: [...rows].sort((a, b) => a - b), phases, minFront, sprayWhileStopped, sprayed, sprayTurning, minPause, now };
 }
 
 test("from the middle of the board it cleans both sides and finishes", () => {
@@ -55,7 +58,9 @@ test("from the middle of the board it cleans both sides and finishes", () => {
   assert.ok(r.rows[0] <= reach, `清到上緣附近（最上 ${r.rows[0]}）`);
   assert.ok(r.rows.at(-1) >= H - reach, `清到下緣附近（最下 ${r.rows.at(-1)}）`);
   assert.ok(r.minFront > 0, "前進時不撞邊框");
-  assert.equal(r.sprayOutsideStraight, false);
+  assert.equal(r.sprayWhileStopped, false);  // 確定在動才噴。
+  assert.equal(r.sprayed, true);
+  assert.equal(r.sprayTurning, true);       // 2026-12-30：轉向時也噴（開 2 秒、關 2 秒）。
 });
 
 test("nose against the frame at start: turns around first, then works", () => {
@@ -91,4 +96,15 @@ test("at the edges every action is separated by a 1 s stop", () => {
   assert.equal(r.phase, "complete");
   assert.equal(pauseMs, 1000);
   assert.ok(Number.isFinite(r.minPause) && r.minPause >= pauseMs && r.minPause < pauseMs + 2 * cycleMs, `最短停頓 ${r.minPause} ms`);
+});
+
+test("水泵：每段移動一開始就噴，開 2 秒、關 2 秒；停下後重新計算", () => {
+  const task = new TimedTask();
+  assert.equal(task.pump(0, false), false);
+  assert.equal(task.pump(10, true), true);
+  assert.equal(task.pump(2009, true), true);
+  assert.equal(task.pump(2010, true), false);
+  assert.equal(task.pump(4010, true), true);
+  assert.equal(task.pump(4100, false), false);
+  assert.equal(task.pump(4140, true), true);
 });

@@ -7,6 +7,7 @@ export const operations = {
   // ToF＋時間模式（韌體 CLEANER_TIMED_MODE）專用：
   setSegment: 14, setTurn90: 15, setTurn180: 16, setDuty: 17, calibTurnRight: 18, calibTurnLeft: 19,
   calibReverse: 20,  // 後退 × 100 ms（1～30），鍵盤遙控用。
+  setSpray: 21,      // 噴水總開關：0 = 關、1 = 開；運轉中也可切換。Pico 開機預設關。
 } as const;
 // 校正前進時間上限：30 × 100 ms = 3 秒（與韌體一致）。
 export const maxCalibDriveTenths = 30;
@@ -83,6 +84,8 @@ export function decodeCalibration(value: DataView) {
   return {
     countsValid: Boolean(flags & 1), imuValid: Boolean(flags & 2), batteryValid: Boolean(flags & 4),
     driving: Boolean(flags & 8),
+    // Z 字韌體 2026-12-30 起：bit4 噴水總開關、bit5 水泵（GP17）此刻輸出中。
+    sprayEnabled: Boolean(flags & 16), pumpOn: Boolean(flags & 32),
     // 編碼器為 32 位元累計值，以有號整數呈現，相減時用 countDelta() 處理回繞。
     left: value.getInt32(2, true), right: value.getInt32(6, true),
     gyroDps: axis(10, 100), accelG: axis(16, 1000),
@@ -126,6 +129,7 @@ export async function signOperation(nonce: DataView, key: CryptoKey, op: Operati
       Number.isInteger(argument) && argument >= 1 && argument <= maxCalibDriveTenths :
     op === operations.setSegment ? Number.isInteger(argument) && argument >= 0 && argument <= 255 :
     op === operations.setDuty ? Number.isInteger(argument) && argument >= 10 && argument <= 100 :
+    op === operations.setSpray ? argument === 0 || argument === 1 :
     op === operations.setTurn90 || op === operations.setTurn180 ||
       op === operations.calibTurnRight || op === operations.calibTurnLeft ?
       Number.isInteger(argument) && argument >= 1 && argument <= 255 :

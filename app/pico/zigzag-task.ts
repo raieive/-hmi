@@ -24,7 +24,8 @@ export class TimedTask {
   private searchRight = true;
   private searchQuarters = 0;
   private since = 0;
-  private movingSince = 0;
+  private driving = false;      // 噴水週期：上一週期馬達是否在動。
+  private drivingSince = 0;
   private hold = false;  // 目前階段開始前的停頓尚未結束。
 
   valid() { return this.config.turn90Ms > 0 && this.config.shiftMs > 0; }
@@ -57,7 +58,6 @@ export class TimedTask {
   }
 
   private enter(next: SimPhase, now: number) {
-    if (next === "straight") this.movingSince = now;
     this.phase = next;
     this.since = now;
     this.hold = false;
@@ -173,8 +173,11 @@ export class TimedTask {
     return true;
   }
 
-  spray(now: number) {
-    if (this.phase !== "straight" || now < this.movingSince + 1000) return false;
-    return (now - this.movingSince - 1000) % 4000 < 2000;
+  // 與韌體 TimedCleaningTask::pump() 相同：馬達確定在動才噴，每段移動一開始就噴，開 2 秒、關 2 秒；
+  // driving = false（停頓、停車）時關泵，下一段移動重新從「開」開始。
+  pump(now: number, driving: boolean) {
+    if (!driving) { this.driving = false; return false; }
+    if (!this.driving) { this.driving = true; this.drivingSince = now; }
+    return (now - this.drivingSince) % 4000 < 2000;
   }
 }

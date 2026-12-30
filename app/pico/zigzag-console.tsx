@@ -13,7 +13,7 @@ import KeyboardDrive from "./keyboard-drive";
 import { useSettingsStore } from "./settings-store";
 import {
   batteryState, flowSteps, formatDuration, formatMm, frontClear, lanesArg, missionSteps, phaseInfo,
-  picoValues, resumeBlockers, settingsDiff, sprayEstimate, startBlockers, startHints, triggerMm,
+  picoValues, resumeBlockers, settingsDiff, startBlockers, startHints, triggerMm,
 } from "./timed-logic";
 import { openRosLink, rosUrl } from "./ros-link";
 import { useCleanerBle, type LinkInfo } from "./use-cleaner-ble";
@@ -64,7 +64,10 @@ export default function ZigzagConsole() {
   const resumeWhy = status ? resumeBlockers(status) : [];
   const phase = status?.phase ?? "idle";
   const info = status?.estop ? { label: "急停鎖定", tone: "danger" as const } : phaseInfo[phase];
-  const spraying = link.demo ? ble.demoSpray : sprayEstimate(phase, clock.straightSince, clock.now);
+  // 水泵（2026-12-30）：Pico 回報總開關與 GP17 實際輸出；確定在移動才噴，開 2 秒、關 2 秒。
+  const sprayOn = !!calibration?.sprayEnabled;
+  const spraying = !!calibration?.pumpOn;
+  const toggleSpray = () => void ble.issue(operations.setSpray, sprayOn ? 0 : 1, sprayOn ? "關閉噴水總開關" : "開啟噴水總開關");
   const battery = calibration ? batteryState(calibration.batteryValid, calibration.batteryMv) : null;
   const elapsed = clock.activeSince !== null ? formatDuration(clock.now - clock.activeSince) : null;
   const front = status?.frontMm ?? 0;
@@ -247,8 +250,11 @@ export default function ZigzagConsole() {
               <p className="zz-stat">{track ? `${Math.round(track.coverage * 100)}%` : "—"}</p>
               <p className="zz-stat-sub">依 ToF 位置估算</p></div>
             <div><h2>水泵</h2>
-              <p className="zz-stat">{online && status.active ? (spraying ? "噴水中" : "關") : "關"}</p>
-              <p className="zz-stat-sub">{link.demo ? "模擬輸出" : "依時序推算"}</p></div>
+              <p className="zz-stat">{!online || !zigzag ? "—" : spraying ? "噴水中" : sprayOn ? "待命" : "關"}</p>
+              <button type="button" role="switch" aria-checked={sprayOn} className={`zz-spray${sprayOn ? " on" : ""}`}
+                disabled={!online || !zigzag || ble.busy} onClick={toggleSpray}
+                title="開啟後，馬達確定在移動時才噴：開 2 秒、關 2 秒。Pico 重新開機會回到關閉。">
+                噴水總開關：{sprayOn ? "開" : "關"}</button></div>
             <div><h2>電池</h2>
               <p className={`zz-stat ${battery?.tone === "warn" ? "warn" : ""}`}>{battery?.label ?? "—"}</p>
               <p className="zz-stat-sub">{status?.active ? "行駛中不更新" : "8.0～17.5 V"}</p></div>

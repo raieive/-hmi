@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BoardTracker, correctedTurnMs, defaultGeometry, estimateLanes, estimatePosition, farMm, missionSteps,
-  parseStore, picoValues, settingsDiff, shiftMsFor, sprayEstimate, startBlockers,
+  parseStore, picoValues, settingsDiff, shiftMsFor, startBlockers,
 } from "../app/pico/timed-logic.ts";
 
 const g = { boardW: 2000, boardH: 1000, robotL: 210, robotW: 210, shiftMm: 210 };
@@ -84,9 +84,3 @@ test("tracker follows turn phases, records coverage only while cleaning, and cou
   assert.equal(t.snapshot().coverage, 0);
 });
 
-test("spray estimate follows the firmware cycle: 1 s delay, then 2 s on / 2 s off", () => {
-  assert.equal(sprayEstimate("straight", 0, 500), false);
-  assert.equal(sprayEstimate("straight", 0, 1500), true);
-  assert.equal(sprayEstimate("straight", 0, 3500), false);
-  assert.equal(sprayEstimate("shift", 0, 1500), false);
-});

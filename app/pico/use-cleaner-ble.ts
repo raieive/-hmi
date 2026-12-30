@@ -317,8 +317,10 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
         setLink((l) => ({ ...l, rttMs: age === undefined ? smoothed : null, lastOkAt: t1 - (age ?? 0) }));
         running.current = next.active && running.current;
         apply(next);
-        // 校正特徵約每 0.5 秒讀一次；行駛中不讀（韌體行駛中也不更新），避免拖慢心跳。
-        if (!running.current && ++ticks.current % 3 === 0) await refreshCalibration(current);
+        // 校正特徵約每 0.5 秒讀一次。藍牙直連行駛中不讀，避免拖慢心跳；ROS 與模擬讀的是本機快取，
+        // 行駛中照讀，水泵旗標（韌體行駛中仍會更新）才看得到即時狀態。
+        if ((!running.current || current.ros || current.spraying) && ++ticks.current % 3 === 0)
+          await refreshCalibration(current);
       } catch {
         setLink((l) => ({ ...l, failedReads: l.failedReads + 1 }));
         if (session.current === current) lostRef.current("狀態回報中斷。");
@@ -417,7 +419,7 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
             lostRef.current("停止寫入尚未確認，已斷線。請用獨立斷電裝置確認停止。", "danger");
             return false;
           }
-          if (!next.active && !stopping && !quiet) await refreshCalibration(current);
+          if ((!next.active || op === operations.setSpray) && !stopping && !quiet) await refreshCalibration(current);
           if (session.current !== current) return false;
           return next.accepted;
         }

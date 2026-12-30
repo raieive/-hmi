@@ -236,13 +236,6 @@ export function resumeBlockers(m: { active: boolean; phase: Phase; estop: boolea
   return out;
 }
 
-// 水泵狀態（推算）：韌體不回報水泵輸出，依 TimedCleaningTask::spray() 由進入直行的時間推算。
-export function sprayEstimate(phase: Phase, straightSinceMs: number | null, nowMs: number) {
-  if (phase !== "straight" || straightSinceMs === null) return false;
-  const elapsed = nowMs - straightSinceMs;
-  return elapsed >= 1000 && (elapsed - 1000) % 4000 < 2000;
-}
-
 export function batteryState(valid: boolean, mv: number): { label: string; tone: Tone } {
   if (!valid) return { label: "ADC 讀值無效", tone: "warn" };
   if (mv < batteryRange.min) return { label: `${mv} mV（偏低或只接 USB）`, tone: "warn" };

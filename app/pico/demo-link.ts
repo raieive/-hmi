@@ -15,6 +15,7 @@ export function createDemoPico(options: DemoOptions) {
   // 機身狀態（mm、度；角度為畫面座標，0 朝右、順時針為正）。
   let x = g.boardW * 0.45, y = g.boardH * 0.55, angle: number = options.startHeading;
   let simNow = 0, lastReal = 0, speedUp = 1;
+  let sprayOn = false, pumpNow = false;  // 噴水總開關（開機預設關）與水泵此刻輸出。
   let duty = 100, prepared = false, active = false, origin = false, estop = false, stopAck = true;
   let sequence = 0, accepted = false, stopCode = 0, calibSeq = 0, battery = 12300;
   let calibUntil = 0, calibMotion: Motion | "backward" = "stop";
@@ -44,6 +45,7 @@ export function createDemoPico(options: DemoOptions) {
 
   function finish(result: "stopped" | "estop" | "link_lost" | "tof_fault" | "done") {
     active = false;
+    pumpNow = false;
     stopCode = { stopped: 1, estop: 2, link_lost: 3, tof_fault: 4, done: 8 }[result];
     if (result !== "done") task.phase = result === "stopped" || result === "estop" ? "idle" : "fault";
     origin = false;
@@ -75,6 +77,7 @@ export function createDemoPico(options: DemoOptions) {
       if (task.phase === "complete") return finish("done");
       if (task.phase === "fault") return finish("tof_fault");
       stopAck = motion === "stop";
+      pumpNow = task.pump(simNow, motion !== "stop") && sprayOn;  // 與韌體相同：確定在動才噴。
       move(motion, cycleMs);
     } else if (calibUntil > simNow) {
       stopAck = false;
@@ -125,7 +128,7 @@ export function createDemoPico(options: DemoOptions) {
   function calibrationBytes() {
     const b = new DataView(new ArrayBuffer(33));
     b.setUint8(0, 2);
-    b.setUint8(1, 4 | (calibUntil > simNow ? 8 : 0));
+    b.setUint8(1, 4 | (calibUntil > simNow ? 8 : 0) | (sprayOn ? 16 : 0) | (pumpNow ? 32 : 0));
     b.setUint16(22, Math.round(battery), true);
     b.setUint8(24, ++calibSeq & 255);
     b.setUint8(25, 2);
@@ -149,6 +152,10 @@ export function createDemoPico(options: DemoOptions) {
       if (op === operations.estop) estop = true;
       calibUntil = 0;
       finish(op === operations.estop ? "estop" : "stopped");
+      ok = true;
+    } else if (op === operations.setSpray) {  // 與韌體相同：運轉中也接受，關閉立即關泵。
+      sprayOn = arg === 1;
+      if (!sprayOn) pumpNow = false;
       ok = true;
     } else if (op === operations.resume && active && task.phase === "blocked") {
       ok = !estop && task.resume(simNow, front(), stopAck);
@@ -198,7 +205,7 @@ export function createDemoPico(options: DemoOptions) {
       return {
         initial: statusFrame(),
         drainSamples: () => samples.splice(0),
-        spraying: () => active && task.spray(simNow),
+        spraying: () => pumpNow,
         deviceName: "Cleaner Pico Auto（模擬）",
         read: async () => { guard(); advance(); return statusFrame(); },
         send: async (op: Operation, argument = 1) => { guard(); command(op, argument); },

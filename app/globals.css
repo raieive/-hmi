@@ -209,6 +209,8 @@ summary { cursor: pointer; width: fit-content; font-weight: 700; }
 .zz-stat.danger { color: var(--red); }
 .zz-stat.warn { color: var(--amber); }
 .zz-stat-sub { margin: 0; color: var(--muted); font-size: .75rem; }
+.zz-spray { margin-top: 2px; padding: 3px 10px; min-height: 0; font-size: .75rem; border-radius: 999px; }
+.zz-spray.on { background: #26798c; border-color: #26798c; color: #fff; }
 
 .zz-map { margin: 4px 0 0; }
 .zz-map svg { display: block; width: 100%; height: auto; touch-action: none; }
