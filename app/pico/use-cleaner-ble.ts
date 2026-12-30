@@ -11,7 +11,7 @@ import { BoardTracker, phaseInfo, type Geometry, type Heading, type TrackSample,
 
 export type Status = ReturnType<typeof decodeStatus>;
 export type Link = {
-  ros?: { simulated: boolean; ageMs(): number };
+  ros?: { simulated: boolean; ageMs(): number; confirmed?: boolean };
   initial: Status; deviceName: string;
   drainSamples?(): TrackSample[];
   spraying?(): boolean;
@@ -394,6 +394,9 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
       if (op === operations.startSegments && (before.active || before.busy || before.estop ||
           !before.prepared || !before.origin || !before.calibrated || !before.stopAck || !before.frontMm)) return false;
       await current.send(op, argument);
+      // 2026-12-30 鍵盤遙控：ROS 閘道回覆時已確認 Pico 接受，不再等狀態主題更新（約省 0.2～0.4 秒），
+      // 讓按住時的重送更連續。其他指令仍等序號，以便更新畫面上的狀態。
+      if (quiet && current.ros?.confirmed) return true;
       const deadline = performance.now() + (op === operations.prepare ? 8500 : 4500);
       while (session.current === current && performance.now() < deadline) {
         const next = await current.read();
@@ -421,7 +424,9 @@ export function useCleanerBle(geometry: Geometry, startHeading: Heading) {
         await sleep(45);
       }
       throw new Error("No Pico result");
-    } catch {
+    } catch (error) {
+      // 遙控指令被 Pico 或閘道明確拒絕（例如通訊忙碌）時只回報未接受，由呼叫端重試，不斷線。
+      if (quiet && error instanceof Error && error.name === "RosRejected") return false;
       if (session.current === current) lostRef.current(`${label}未獲 Pico 確認，已中斷連線。`, "danger");
       return false;
     } finally {

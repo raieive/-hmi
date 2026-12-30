@@ -134,7 +134,12 @@ export const openRosLink: Opener = (disconnected, signal) => new Promise<Link>((
         clearTimeout(reply.timer);
         calls.delete(m.id);
         if (m.result === true && m.values?.accepted === true) reply.resolve();
-        else reply.reject(new Error(m.values?.message || "ROS 2 拒絕指令。"));
+        else {
+          // 閘道有回覆但不接受（Pico 拒絕、通訊忙碌）：標記為 RosRejected，呼叫端可決定是否視為斷線。
+          const error = new Error(m.values?.message || "ROS 2 拒絕指令。");
+          if (m.result === true) error.name = "RosRejected";
+          reply.reject(error);
+        }
         return;
       }
       if (m.op !== "publish") return;
@@ -159,7 +164,8 @@ export const openRosLink: Opener = (disconnected, signal) => new Promise<Link>((
         clearTimeout(timeout);
         resolve({
           initial: status, deviceName: "ROS 2 · " + device, disconnect: cancel,
-          ros: { simulated: device.startsWith("fake-pico "), ageMs: () => performance.now() - receivedAt },
+          // 閘道的服務回覆已確認 Pico 接受（序號已前進），send() 成功即代表已接受。
+          ros: { simulated: device.startsWith("fake-pico "), ageMs: () => performance.now() - receivedAt, confirmed: true },
           read: async () => latest(),
           readCalibration: async () => {
             if (closed || !calibration) throw new Error("沒有 ROS 2 校正資料。");

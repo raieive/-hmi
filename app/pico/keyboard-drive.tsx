@@ -32,13 +32,17 @@ export default function KeyboardDrive({ issue, allowed, dutyPercent }:
   const [held, setHeld] = useState<Key | null>(null);
   const [message, setMessage] = useState("");
   const heldRef = useRef<Key | null>(null);
+  // 2026-12-30：前一筆指令還在等回覆時按下又放開的鍵會被漏掉，看起來像卡住。
+  // 記下最後一次按下的鍵，迴圈空出來時至少送一次（點一下 = 走一步 0.5 秒）。
+  const tappedRef = useRef<Key | null>(null);
   const running = useRef(false);
   const live = enabled && allowed;
   const liveRef = useRef(live);
-  useEffect(() => { liveRef.current = live; if (!live) heldRef.current = null; }, [live]);
+  useEffect(() => { liveRef.current = live; if (!live) heldRef.current = tappedRef.current = null; }, [live]);
   const shown = live ? held : null;  // 停用後不顯示按住狀態。
 
   const release = useCallback(() => { heldRef.current = null; setHeld(null); }, []);
+  const cancel = useCallback(() => { tappedRef.current = null; release(); }, [release]);
 
   // 按住期間連續重送；同一時間只有一個迴圈。
   const drive = useCallback(async () => {
@@ -46,17 +50,20 @@ export default function KeyboardDrive({ issue, allowed, dutyPercent }:
     running.current = true;
     let rejected = 0;
     try {
-      while (liveRef.current && heldRef.current) {
-        const c = commands[heldRef.current];
+      while (liveRef.current && (heldRef.current || tappedRef.current)) {
+        const key = heldRef.current ?? tappedRef.current!;
+        tappedRef.current = null;
+        const c = commands[key];
         if (await issue(c.op, c.arg, c.label, true)) { rejected = 0; setMessage(`${c.hint}中`); continue; }
-        if (++rejected >= 3) { setMessage(`${c.label}：Pico 未接受，請放開按鍵後再試。`); release(); break; }
+        if (++rejected >= 3) { setMessage(`${c.label}：Pico 未接受，請放開按鍵後再試。`); cancel(); break; }
+        if (!heldRef.current) break;  // 點一下被拒絕就不重試。
         await new Promise((done) => setTimeout(done, 150));
       }
     } finally {
       running.current = false;
       if (!heldRef.current) setMessage((m) => (m.endsWith("中") ? "已放開，0.5 秒內停車" : m));
     }
-  }, [issue, release]);
+  }, [issue, cancel]);
 
   useEffect(() => {
     if (!live) return;
@@ -65,7 +72,7 @@ export default function KeyboardDrive({ issue, allowed, dutyPercent }:
       if (!isKey(k) || e.ctrlKey || e.altKey || e.metaKey || typing(e.target)) return;
       e.preventDefault();
       if (e.repeat && heldRef.current === k) return;
-      heldRef.current = k;
+      heldRef.current = tappedRef.current = k;
       setHeld(k);
       void drive();
     };
@@ -73,7 +80,7 @@ export default function KeyboardDrive({ issue, allowed, dutyPercent }:
       const k = e.key.toLowerCase();
       if (isKey(k) && heldRef.current === k) release();
     };
-    const away = () => { release(); setEnabled(false); };
+    const away = () => { cancel(); setEnabled(false); };
     const hidden = () => { if (document.hidden) away(); };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
@@ -84,9 +91,9 @@ export default function KeyboardDrive({ issue, allowed, dutyPercent }:
       window.removeEventListener("keyup", up);
       window.removeEventListener("blur", away);
       document.removeEventListener("visibilitychange", hidden);
-      release();
+      cancel();
     };
-  }, [live, drive, release]);
+  }, [live, drive, release, cancel]);
 
   return <section className="card zz-card" aria-labelledby="zz-keys-title">
     <h2 id="zz-keys-title">鍵盤遙控測試</h2>
